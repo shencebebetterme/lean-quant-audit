@@ -1,6 +1,6 @@
-# 用 Lean 审计量化投影的部署结果
+# Lean Quantization Audit · 量化部署审计
 
-[English](README.md) · [可执行反例](examples/Counterexample.lean) · [修复证书](examples/Report.lean) · [主定理](DeploymentAudit/Plan.lean)
+[English](README.md) · [可执行反例](examples/Counterexample.lean) · [修复证书](examples/Report.lean) · [主定理](DeploymentAudit/Plan.lean) · [Lean 项目目录](https://github.com/shencebebetterme/lean-portfolio/blob/main/README.zh-CN.md)
 
 **同一个量化投影，换一种打包顺序，结果会变吗？** 取权重列 `[127, 1, 127, 1]`、激活 `[255, 0, 255, 0]`，激活零点设为 7。按文件顺序检查，相邻的两对都安全。把第 0 项和第 2 项放在一起，两个乘积之和为 64,770，经过有符号 16 位饱和运算后只剩 32,767。扣除零点补偿后，最终输出也少了 **32,003**。
 

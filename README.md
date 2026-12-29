@@ -1,6 +1,6 @@
-# Lean deployment audit
+# Lean Quantization Audit
 
-[中文说明](README.zh-CN.md) · [Executable counterexample](examples/Counterexample.lean) · [Repair certificate](examples/Report.lean) · [Main theorem](DeploymentAudit/Plan.lean)
+[中文说明](README.zh-CN.md) · [Executable counterexample](examples/Counterexample.lean) · [Repair certificate](examples/Report.lean) · [Main theorem](DeploymentAudit/Plan.lean) · [Lean Portfolio](https://github.com/shencebebetterme/lean-portfolio)
 
 **Can a quantized projection pass today's test and change under a different weight packing?**
 Yes. Take the signed column `[127, 1, 127, 1]`, activation `[255, 0, 255, 0]` and activation zero point 7. Each adjacent pair in the file is safe. Put lanes 0 and 2 together and the first raw pair sum of 64,770 saturates to 32,767. The centered output changes by **−32,003**.
