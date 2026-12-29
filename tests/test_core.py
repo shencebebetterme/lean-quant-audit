@@ -221,6 +221,21 @@ class Files(unittest.TestCase):
         run("run",self.target,self.write({"x":[[1,255,0,256]]}),status=2)
         run("run",self.target,self.write({"x":[[1,0,0]]}),status=2)
 
+    def test_observations(self):
+        rows = ROOT/"examples/rows.json"
+        before = run("run",self.src,rows,"--order","0,2,1,3")
+        record = self.write(before)
+        self.assertTrue(run("run",self.src,rows,"--order","0,2,1,3",
+                            "--observed",record)["matches"])
+        diff = run("run",self.src,rows,"--wide","--observed",record,status=1)
+        self.assertEqual(diff["cells"],12)
+        self.assertEqual(diff["difference"], dict(output="y",row=0,column=0,
+                                                 expected=62978,observed=30975))
+        for invalid in [{}, {"outputs":{}}, {"outputs":{"y":[],"q":[]}}]:
+            run("run",self.src,rows,"--observed",self.write(invalid),status=2)
+        before["outputs"]["y"][0][0] = 2**31
+        run("run",self.src,rows,"--observed",self.write(before),status=2)
+
     def test_names_are_data(self):
         obj = read_json(self.src)
         obj["sites"][0]["name"] = 'δ\"#eval "injection"/输出'

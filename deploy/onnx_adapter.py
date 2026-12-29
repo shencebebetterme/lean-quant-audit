@@ -137,9 +137,9 @@ def parse(blob):
     return {"version": 1, "sites": sites}, ports
 
 
-def load(path):
+def load(data):
     try:
-        return parse(path.read_bytes())
+        return parse(data)
     except (DecodeError, onnx.checker.ValidationError, onnx.shape_inference.InferenceError, RuntimeError,
             TypeError, OverflowError, KeyError) as e:
         raise ValueError(f"invalid ONNX model: {e}") from e

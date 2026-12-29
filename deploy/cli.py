@@ -1,6 +1,7 @@
 """Command-line input/output and return codes."""
 
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -8,9 +9,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-from .codec import encode_model, read_json, read_model, require
-from .engine import comparison, evaluate, inspect, propose
-from .proofs import certificate, check_certificate, fingerprint, replay
+from .codec import decode_model, encode_model, read_json, require
+from .engine import comparison, evaluate, inspect, observed, propose
+from .proofs import certificate, check_certificate, replay
 
 
 def parser():
@@ -32,16 +33,17 @@ def parser():
                              help="save a kernel-checked .lean proof or match an existing one")
         if name == "run":
             sub.add_argument("inputs", type=Path, help="JSON object mapping inputs to U8 row batches")
+            sub.add_argument("--observed", type=Path, help="compare with stored INT32 outputs")
             sub.add_argument("--wide", action="store_true", help="use the exact centered dot")
             sub.add_argument("--order", help="primary physical order, e.g. 0,2,1,3")
     return app
 
 
 def audited(path):
-    digest = fingerprint(path)
-    model, ports = read_model(path)
-    require(fingerprint(path) == digest, "file changed during loading")
-    return model, digest, ports
+    # Parse and hash exactly the same snapshot.
+    data = path.read_bytes()
+    model, ports = decode_model(path, data)
+    return model, hashlib.sha256(data).hexdigest(), ports
 
 
 def ports_match(src, old, new):
@@ -87,7 +89,11 @@ def dispatch(args):
                     require(n == extent, "invalid fixed batch size")
                 elif extent:
                     require(n == seen.setdefault(extent, n), "inconsistent dynamic batch")
-        return {"outputs": evaluate(src, rows, args.wide, order)}, 0
+        outputs = evaluate(src, rows, args.wide, order)
+        if args.observed:
+            report = observed(outputs, read_json(args.observed))
+            return report, 0 if report["matches"] else 1
+        return {"outputs": outputs}, 0
     if args.action == "check":
         result = inspect(src)
         if args.certificate:

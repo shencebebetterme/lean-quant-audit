@@ -22,3 +22,9 @@ example : verify [source, source] [target, target] 476 = false := by decide +ker
 example : expand [false, true] [34, 0] = none := by decide +kernel
 example : expand [false, true] [] = none := by decide +kernel
 example : expand [false, true] [63] = some [0,63] := by decide +kernel
+
+example : storedCost [target] = 238 := by decide +kernel
+example : planOK [source,⟨"q","x",0,2,[[1,2]]⟩] = false := by decide +kernel
+example : planOK [source,⟨"q","x",0,4,[[1,2,3,4]]⟩] = true := by decide +kernel
+example : planOK [source,⟨"q","y",0,4,[[1,2,3,4]]⟩] = false := by decide +kernel
+example : planOK [source,⟨"q","z",0,2,[[1,2]]⟩] = true := by decide +kernel

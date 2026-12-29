@@ -41,8 +41,9 @@ def inspect(sites):
     for i, site in enumerate(sites):
         for key in ("weights", "residual"):
             if key in site:
-                layers.append((i, key, {"name": f"p{i}_{key}", "input": "x", "zero": site["zero"],
-                                       "k": len(site[key]), "columns": transpose(site[key])}))
+                layers.append((i, key, {
+                    "name": f"p{i}_{key}", "input": f"x{i}_{key}", "zero": site["zero"],
+                    "k": len(site[key]), "columns": transpose(site[key])}))
     plan = core("inspect", [s for _, _, s in layers])
     entries = [{"name": s["name"], "safe": True, "mass": 0, "unsafe_columns": 0} for s in sites]
     checks = []
@@ -142,3 +143,28 @@ def evaluate(sites, rows, wide=False, order=None):
                   for row, corr in zip(ys, next(all_passes), strict=True)]
         out[site["name"]] = ys
     return out
+
+
+def observed(expected, record):
+    """Compare a specific captured run, including every output of every row."""
+    require(type(record) is dict and set(record) == {"outputs"}, "expected an outputs object")
+    values = record["outputs"]
+    require(type(values) is dict and values.keys() == expected.keys(), "mismatched output names")
+    count = 0
+    difference = None
+    total = 0
+    for name, rows in expected.items():
+        actual = values[name]
+        require(matrix(actual, name, -(2**31), 2**31-1) == (len(rows),len(rows[0])),
+                f"mismatched output shape for {name}")
+        for i, (r,s) in enumerate(zip(rows,actual,strict=True)):
+            for j, (x,y) in enumerate(zip(r,s,strict=True)):
+                total += 1
+                if x != y:
+                    count += 1
+                    if difference is None:
+                        difference = dict(output=name,row=i,column=j,expected=x,observed=y)
+    report = dict(matches=count==0,cells=total,mismatches=count)
+    if difference:
+        report["difference"] = difference
+    return report

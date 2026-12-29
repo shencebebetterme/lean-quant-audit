@@ -88,7 +88,18 @@ end Source
 canonical target, closing over every stored coefficient and every input wire. -/
 def planOK (sources : List Source) : Bool :=
   decide (sources ≠ [] ∧ (sources.map Source.name).Nodup) &&
-    sources.all (fun s => s.valid && !((sources.map Source.name).contains s.input))
+    sources.all (fun s => s.valid && !((sources.map Source.name).contains s.input) &&
+      sources.all (fun t => s.input != t.input || s.k == t.k))
+
+theorem plan_valid {ss : List Source} (ok : planOK ss = true)
+    {s : Source} (hs : s ∈ ss) : s.valid = true := by
+  simp only [planOK, Bool.and_eq_true, List.all_eq_true] at ok
+  exact (ok.2 s hs).1.1
+
+theorem input_width {ss : List Source} (ok : planOK ss = true)
+    {s t : Source} (hs : s ∈ ss) (ht : t ∈ ss) (wire : s.input = t.input) : s.k = t.k := by
+  simp only [planOK, Bool.and_eq_true, List.all_eq_true] at ok
+  simpa [wire] using (ok.2 s hs).2 t ht
 
 def planCost (sources : List Source) : Nat := (sources.map Source.cost).sum
 
@@ -134,8 +145,90 @@ theorem repair_compliant {s : Source} (h : s.valid = true) : compliant s s.repai
   · intro mask enough i keep
     exact mask_minimal (s.width h) enough keep
 
+/-- L1 norm of the signed residual bytes physically present in the target.
+The Gather indices have no assigned cost. -/
+def storedCost (ts : List Target) : Nat :=
+  (ts.map fun t => (t.passes.map fun p => (p.residual.map Int.natAbs).sum).sum).sum
+
+theorem expand_norm {mask : List Bool} {short full : List Int}
+    (h : expand mask short = some full) :
+    (short.map Int.natAbs).sum = (full.map Int.natAbs).sum := by
+  induction mask generalizing full short with
+  | nil => cases short <;> simp_all [expand]
+  | cons b bs ih =>
+    cases b with
+    | false =>
+      simp only [expand, Option.map_eq_some_iff] at h
+      obtain ⟨xs, hx, rfl⟩ := h
+      simpa using ih hx
+    | true =>
+      cases short with
+      | nil => simp [expand] at h
+      | cons y ys =>
+        simp only [expand, Option.map_eq_some_iff] at h
+        obtain ⟨xs, hx, rfl⟩ := h
+        simp only [List.map_cons, List.sum_cons, ih hx]
+
+theorem realized {ss : List Source} (ok : planOK ss = true) :
+    storedCost (ss.map Source.repair) = planCost ss := by
+  simp only [storedCost, planCost, List.map_map, Function.comp_def]
+  congr 1
+  apply List.map_congr_left
+  intro s hs
+  rw [s.repair_cols, Source.cost, List.map_map]
+  congr 1
+  apply List.map_congr_left
+  intro x hx
+  have cov : covers s.mask (correction x) = true :=
+    covered (s.width (plan_valid ok hs)) (List.mem_map_of_mem hx)
+  exact expand_norm (expand_gather cov)
+
+/-- A competitor supplies one primary per column in the original site
+and output order, with arbitrary integer entries satisfying the pair bound. -/
+def eligible (original proposed : List (List Int)) : Prop :=
+  original.length = proposed.length ∧
+  ∀ p ∈ original.zip proposed, p.1.length = p.2.length ∧ Clean p.2
+
+theorem columns_min {a b : List (List Int)} (bytes : ∀ w ∈ a, Bytes w)
+    (alt : eligible a b) :
+    (a.map mass).sum ≤ (List.zipWith distance a b).sum := by
+  induction a generalizing b with
+  | nil => exact Nat.zero_le _
+  | cons x xs ih =>
+    obtain ⟨hl,he⟩ := alt
+    cases b with
+    | nil => simp at hl
+    | cons y ys =>
+      rw [List.map_cons, List.sum_cons, List.zipWith_cons_cons, List.sum_cons]
+      rw [List.zip_cons_cons] at he
+      have col := he (x,y) (List.mem_cons_self ..)
+      exact Nat.add_le_add (optimal (bytes x (by simp)) col.2 col.1)
+        (ih (fun w hw => bytes w (List.mem_cons_of_mem _ hw))
+          ⟨by simpa using hl, fun p hp => he p (List.mem_cons_of_mem _ hp)⟩)
+
+def Minimum (ss : List Source) (cost : Nat) : Prop :=
+  ∀ proposal, eligible (ss.flatMap Source.columns) proposal →
+    cost ≤ (List.zipWith distance (ss.flatMap Source.columns) proposal).sum
+
+theorem plan_min {ss : List Source} (ok : planOK ss = true) :
+    Minimum ss (planCost ss) := by
+  intro proposal admissibleProposal
+  have flat (s : List Source) : planCost s = ((s.flatMap Source.columns).map mass).sum := by
+    induction s with
+    | nil => rfl
+    | cons x xs ih =>
+      simp only [planCost, Source.cost, List.map_cons, List.sum_cons, List.flatMap_cons,
+        List.map_append, List.sum_append] at ih ⊢
+      rw [ih]
+  rw [flat]
+  apply columns_min _ admissibleProposal
+  intro w hw
+  obtain ⟨s, hs, hcol⟩ := List.mem_flatMap.mp hw
+  exact (admissible_iff.mp (Source.valid_col (plan_valid ok hs) w hcol).2).2
+
 def Certified (sources : List Source) (targets : List Target) (cost : Nat) : Prop :=
-  planOK sources = true ∧ cost = planCost sources ∧ sources.length = targets.length ∧
+  planOK sources = true ∧ cost = planCost sources ∧ storedCost targets = cost ∧
+  Minimum sources cost ∧ sources.length = targets.length ∧
   ∀ (i : Nat) (s : Source), sources[i]? = some s →
     ∃ t, targets[i]? = some t ∧ compliant s t
 
@@ -144,10 +237,9 @@ theorem verify_sound {sources : List Source} {targets : List Target} {cost : Nat
     (h : verify sources targets cost = true) : Certified sources targets cost := by
   simp only [verify, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at h
   obtain ⟨⟨ok, rfl⟩, rfl⟩ := h
-  refine ⟨ok,rfl, (List.length_map _).symm, ?_⟩
+  refine ⟨ok,rfl,realized ok,plan_min ok,(List.length_map _).symm,?_⟩
   intro i s hs
   rw [List.getElem?_map, hs]
-  simp only [planOK, Bool.and_eq_true, List.all_eq_true] at ok
-  exact ⟨s.repair, rfl, repair_compliant (ok.2 s (List.mem_of_getElem? hs)).1⟩
+  exact ⟨s.repair, rfl, repair_compliant (plan_valid ok (List.mem_of_getElem? hs))⟩
 
 end DeploymentAudit

@@ -33,7 +33,7 @@ def matrix(data, name, low=-128, high=127):
         if n is None:
             n = len(row)
         require(len(row) == n, f"{name} is ragged at row {i}")
-        require(all(integer(x, low, high) for x in row), f"invalid byte in {name}[{i}]")
+        require(all(integer(x, low, high) for x in row), f"out-of-range or non-integer value in {name}[{i}]")
     return len(data), n
 
 
@@ -67,12 +67,16 @@ def validate(model):
 
 
 def read_model(path):
+    return decode_model(path, path.read_bytes())
+
+
+def decode_model(path, data):
     if path.suffix == ".onnx":
         from .onnx_adapter import load
-        obj, ports = load(path)
+        obj, ports = load(data)
     else:
         require(path.suffix == ".json", "model path must end in .json or .onnx")
-        obj, ports = read_json(path), None
+        obj, ports = json.loads(data.decode("utf-8"), object_pairs_hook=unique), None
     return validate(obj), ports
 
 

@@ -5,6 +5,9 @@ open Lean
 
 #print axioms DeploymentAudit.verify_sound
 #print axioms DeploymentAudit.optimal
+#print axioms DeploymentAudit.realized
+#print axioms DeploymentAudit.plan_min
+#print axioms DeploymentAudit.input_width
 #print axioms DeploymentAudit.clean_iff
 #print axioms DeploymentAudit.Witness.deploy_counterexample
 #print axioms DeploymentAudit.Witness.effect

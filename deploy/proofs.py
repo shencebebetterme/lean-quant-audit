@@ -1,6 +1,5 @@
 """Emit closed theorem instances. File data can only become numbers or Booleans."""
 
-import hashlib
 import subprocess
 import tempfile
 from pathlib import Path
@@ -29,10 +28,6 @@ def target_def(t):
     bs = list_of(t["mask"], lambda b: "true" if b else "false")
     return (f'⟨{string(t["name"])},{string(t["input"])},{t["zero"]},{bs},'
             f'{list_of(t["passes"], vector)}⟩')
-
-
-def fingerprint(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def header(digests):
