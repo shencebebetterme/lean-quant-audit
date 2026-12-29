@@ -45,6 +45,7 @@ Four of twelve observed cells differ from the exact reference. The first differe
 | `repair SOURCE NEW` | Compute the canonical split, serialize to a fresh file, read it back, verify the exact normalized target with compiled Lean and publish without overwriting an existing file. |
 | `compare SOURCE TARGET` | Check the canonical operands, site order, names, zero points, shared Gather indices, shapes and ONNX ports. Report the first difference. A different valid decomposition can fail this contract. |
 | `verify SOURCE TARGET` | Run the comparison and replay a closed Lean proof on success. |
+| `observe MODEL.onnx ROWS` | Run the validated ONNX file with ONNX Runtime CPU and emit the resulting INT32 output batches for `--observed`. This is the only command that executes a backend. |
 | `run MODEL ROWS` | Simulate saturating pairs in file order. `--wide` uses exact centered arithmetic. `--order i,j,...` permutes primary lanes jointly for weights and activations in each site of matching K. The residual retains file order. `--observed FILE` compares every output cell. |
 
 Exit 0 means success. Exit 1 means an unsafe check, a comparison mismatch or observed differences. Exit 2 covers invalid input, unsupported graphs, I/O errors and failed proof replay. Results are JSON on stdout. Failures to process data go to stderr.
@@ -71,8 +72,10 @@ The integration tests use Python 3.13 with [pinned packages](requirements-onnx.t
 ```bash
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements-onnx.txt
-.venv/bin/python lean-audit repair examples/sparse.json "$out/fixed.onnx"
-.venv/bin/python lean-audit verify examples/sparse.json "$out/fixed.onnx"
+.venv/bin/python lean-audit repair examples/fanout.onnx "$out/fixed.onnx"
+.venv/bin/python lean-audit verify examples/fanout.onnx "$out/fixed.onnx"
+.venv/bin/python lean-audit observe "$out/fixed.onnx" examples/rows.json > "$out/cpu.json"
+.venv/bin/python lean-audit run examples/fanout.onnx examples/rows.json --wide --observed "$out/cpu.json"
 PYTHON="$PWD/.venv/bin/python" scripts/check.sh --onnx
 ```
 

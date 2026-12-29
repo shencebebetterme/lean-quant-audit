@@ -192,3 +192,18 @@ def dump(sites, ports=None):
                               opset_imports=[helper.make_opsetid("", ports["opset"])])
     onnx.checker.check_model(model)
     return model.SerializeToString(deterministic=True)
+
+
+def observe_cpu(data, ports, rows):
+    """Run a validated ONNX snapshot, with no custom operator extensions."""
+    import onnxruntime as ort
+    values = {k: np.asarray(v, dtype=np.uint8) for k,v in rows.items()}
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = options.inter_op_num_threads = 1
+    try:
+        session = ort.InferenceSession(data, sess_options=options, providers=["CPUExecutionProvider"])
+        result = session.run([name for name,_,_ in ports["outputs"]], values)
+    except Exception as e:
+        # ORT exposes several separate exception classes for runtime failures.
+        raise ValueError(f"ONNX Runtime CPU rejected the model or inputs: {e}") from e
+    return {name: y.tolist() for (name,_,_),y in zip(ports["outputs"], result, strict=True)}

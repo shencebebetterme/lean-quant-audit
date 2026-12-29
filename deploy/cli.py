@@ -9,7 +9,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from .codec import decode_model, encode_model, read_json, require
+from .codec import decode_model, encode_model, matrix, read_json, require
 from .engine import comparison, evaluate, inspect, observed, propose
 from .proofs import certificate, check_certificate, replay
 
@@ -23,6 +23,7 @@ def parser():
         ("compare", "compare a candidate to the canonical repair"),
         ("verify", "regenerate and replay a Lean proof for a candidate"),
         ("run", "evaluate normalized operands on the supplied activation rows"),
+        ("observe", "execute a supported ONNX graph with ONNX Runtime CPU"),
     ]:
         sub = commands.add_parser(name, help=help_text)
         sub.add_argument("model", type=Path, help="projection model (.json or .onnx)")
@@ -31,8 +32,9 @@ def parser():
         if name in ("check", "verify", "repair"):
             sub.add_argument("--certificate", type=Path,
                              help="save a kernel-checked .lean proof or match an existing one")
-        if name == "run":
+        if name in ("run","observe"):
             sub.add_argument("inputs", type=Path, help="JSON object mapping inputs to U8 row batches")
+        if name == "run":
             sub.add_argument("--observed", type=Path, help="compare with stored INT32 outputs")
             sub.add_argument("--wide", action="store_true", help="use the exact centered dot")
             sub.add_argument("--order", help="primary physical order, e.g. 0,2,1,3")
@@ -74,21 +76,34 @@ def repair(args, src, digest, ports):
     return result, 0
 
 
+def input_rows(path, ports):
+    rows = read_json(path)
+    if ports:
+        require(type(rows) is dict and set(rows) == {n for n,_,_ in ports["inputs"]},
+                "input names must match the model")
+        seen = {}
+        for name, extent, k in ports["inputs"]:
+            n, width = matrix(rows[name],name,0,255)
+            require(width == k, f"invalid K for {name}")
+            if isinstance(extent, int):
+                require(n == extent, "invalid fixed batch size")
+            elif extent:
+                require(n == seen.setdefault(extent, n), "inconsistent dynamic batch")
+    return rows
+
+
 def dispatch(args):
+    if args.action == "observe":
+        require(args.model.suffix == ".onnx", "observe expects an ONNX model")
+        from .onnx_adapter import observe_cpu
+        data = args.model.read_bytes()
+        _, ports = decode_model(args.model, data)
+        rows = input_rows(args.inputs,ports)
+        return {"outputs": observe_cpu(data,ports,rows)}, 0
     src, digest, ports = audited(args.model)
     if args.action == "run":
         order = None if args.order is None else [int(v) for v in args.order.split(",")]
-        rows = read_json(args.inputs)
-        if ports:
-            require(type(rows) is dict, "expected an input object")
-            seen = {}
-            for name, extent, _ in ports["inputs"]:
-                require(type(rows.get(name)) is list, f"missing input {name!r}")
-                n = len(rows[name])
-                if isinstance(extent, int):
-                    require(n == extent, "invalid fixed batch size")
-                elif extent:
-                    require(n == seen.setdefault(extent, n), "inconsistent dynamic batch")
+        rows = input_rows(args.inputs,ports)
         outputs = evaluate(src, rows, args.wide, order)
         if args.observed:
             report = observed(outputs, read_json(args.observed))

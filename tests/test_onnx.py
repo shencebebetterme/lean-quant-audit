@@ -90,6 +90,24 @@ class ONNX(unittest.TestCase):
         diff = run("verify", source, model_output(self.out,m), status=1)
         self.assertEqual(diff["difference"]["field"],"onnx_ports")
 
+    def test_observe_cpu(self):
+        from deploy.codec import encode_model
+        source = ROOT/"examples/fanout.onnx"
+        sites = read_model(source.with_suffix(".json"))[0]
+        self.assertEqual(source.read_bytes(), encode_model(source,sites))
+        rows = ROOT/"examples/rows.json"
+        run("repair",source,self.out)
+        observed = run("observe",self.out,rows)
+        self.assertEqual(observed["outputs"], cpu(self.out,json.loads(rows.read_text())))
+        capture = self.d/"capture.json"
+        capture.write_text(json.dumps(observed))
+        match = run("run",source,rows,"--wide","--observed",capture)
+        self.assertEqual(match,dict(matches=True,cells=12,mismatches=0))
+        for bad in [[1,2,3],[1,2,3,-1],[1,2,3,256],[0,0,0,False]]:
+            capture.write_text(json.dumps({"x":[bad]}))
+            run("observe",self.out,capture,status=2)
+        run("observe",source.with_suffix(".json"),rows,status=2)
+
     def test_static_shape(self):
         model_output(self.src,base(5))
         run("repair",self.src,self.out)

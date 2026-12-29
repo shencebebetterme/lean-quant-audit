@@ -44,6 +44,7 @@ lake env lean "$out/Report.lean"
 | `repair SOURCE NEW` | 计算规范修复方案，写到临时文件，重新读取并用编译后的 Lean 检查器比较全部操作数。通过后发布到新路径，已有文件不会被覆盖。 |
 | `compare SOURCE TARGET` | 对照规范修复，检查投影顺序、名称、连线、零点、形状、权重、共享 Gather 索引和 ONNX 接口，报告第一处差异。另一种数学上正确的分解也可能未通过这一严格检查。 |
 | `verify SOURCE TARGET` | 比较通过后，重新生成并用 Lean 内核复核具体实例的证明。 |
+| `observe MODEL.onnx ROWS` | 通过 ONNX Runtime CPU 执行已检查过的图，输出 INT32 批次，可直接传给 `--observed`。这是唯一会调用真实推理后端的命令。 |
 | `run MODEL ROWS` | 默认按文件顺序模拟饱和运算。`--wide` 计算精确的中心化整数点积。`--order i,j,...` 同时重排主投影的激活与权重，要求每处投影的 K 都与排列长度一致。残差分支仍按文件顺序。`--observed FILE` 逐项比较给定的输出。 |
 
 成功时退出码为 0。检查发现风险、比较发现差异或运行结果不一致时返回 1。输入非法、图结构超出范围、I/O 错误和证明复核失败时返回 2。结果以 JSON 写到标准输出，处理失败时诊断信息写到标准错误。
@@ -70,8 +71,10 @@ JSON 中的权重按 **K 行 × N 个输出**排列。输出名称必须唯一�
 ```bash
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements-onnx.txt
-.venv/bin/python lean-audit repair examples/sparse.json "$out/fixed.onnx"
-.venv/bin/python lean-audit verify examples/sparse.json "$out/fixed.onnx"
+.venv/bin/python lean-audit repair examples/fanout.onnx "$out/fixed.onnx"
+.venv/bin/python lean-audit verify examples/fanout.onnx "$out/fixed.onnx"
+.venv/bin/python lean-audit observe "$out/fixed.onnx" examples/rows.json > "$out/cpu.json"
+.venv/bin/python lean-audit run examples/fanout.onnx examples/rows.json --wide --observed "$out/cpu.json"
 PYTHON="$PWD/.venv/bin/python" scripts/check.sh --onnx
 ```
 
