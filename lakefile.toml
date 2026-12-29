@@ -1,0 +1,13 @@
+name = "lean-deployment-audit"
+version = "0.1.0"
+defaultTargets = ["DeploymentAudit", "audit-core"]
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+name = "DeploymentAudit"
+
+[[lean_exe]]
+name = "audit-core"
+root = "Main"
