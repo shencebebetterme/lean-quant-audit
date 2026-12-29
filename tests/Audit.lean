@@ -17,6 +17,9 @@ open Lean
 #print axioms DeploymentAudit.Witness.effect
 #print axioms DeploymentAudit.allSchedules
 #print axioms DeploymentAudit.partial_fits
+#print axioms DeploymentAudit.VNNI.sound
+#print axioms DeploymentAudit.VNNI.Trace.repair_agrees
+#print axioms DeploymentAudit.VNNI.Trace.output_eq_iff
 
 run_cmd do
   let header := (← getEnv).header

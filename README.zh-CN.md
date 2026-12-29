@@ -6,6 +6,8 @@
 
 [复验命令与证明](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-quant-audit)
 
+权重零点非零时，可[审计打包后的 VNNI 投影](#审计打包后的-vnni-投影)，并与 ONNX Runtime CPU 实测结果对照。
+
 ## 重排后出现饱和
 
 **同一个量化投影，换一种打包顺序，结果会变吗？** 取权重列 `[127, 1, 127, 1]`、激活 `[255, 0, 255, 0]`，激活零点设为 7。按文件顺序检查，相邻的两对都安全。把第 0 项和第 2 项放在一起，两个乘积之和为 64,770，经过有符号 16 位饱和运算后只剩 32,767。扣除零点补偿后，最终输出也少了 **32,003**。
@@ -64,7 +66,7 @@ out=$(mktemp -d)
 | `repair SOURCE NEW` | 计算规范修复方案，写到临时文件，重新读取并用编译后的 Lean 检查器比较全部操作数。通过后发布到新路径，已有文件不会被覆盖。 |
 | `compare SOURCE TARGET` | 对照规范修复，检查投影顺序、名称、连线、零点、形状、权重、共享 Gather 索引和 ONNX 接口，报告第一处差异。另一种数学上正确的分解也可能未通过这一严格检查。 |
 | `verify SOURCE TARGET` | 比较通过后，重新生成并用 Lean 内核复核具体实例的证明。可同时指定 `--rows FILE` 和 `--observed FILE` 复核一批完整记录。 |
-| `observe MODEL.onnx ROWS` | 通过 ONNX Runtime CPU 执行已检查过的图，输出 INT32 批次，可直接传给 `--observed`。这是唯一会调用真实推理后端的命令。 |
+| `observe MODEL.onnx ROWS` | 通过 ONNX Runtime CPU 执行已检查过的图，输出 INT32 批次，可直接传给 `--observed`。这是 `lean-audit` 中唯一会调用真实推理后端的子命令。 |
 | `run MODEL ROWS` | 默认按文件顺序模拟饱和运算。`--wide` 计算精确的中心化整数点积。`--order i,j,...` 同时重排主投影的激活与权重，要求每处投影的 K 都与排列长度一致。残差分支仍按文件顺序。`--observed FILE` 逐项比较给定的输出。 |
 
 成功时退出码为 0。检查发现风险、比较发现差异或运行结果不一致时返回 1。输入非法、图结构超出范围、I/O 错误和证明复核失败时返回 2。结果以 JSON 写到标准输出，处理失败时诊断信息写到标准错误。
@@ -131,3 +133,56 @@ python3 scripts/replay_quantization.py ../lean-quantization
 离线测试把警告视作错误，审计证明依赖，运行 `leanchecker`，复核仓库里的三份证书，覆盖全部 65,536 种有符号字节对、小规模排列和 K = 16,384 的边界。可选的 ONNX 测试在 ONNX Runtime CPU 上分别关闭和开启优化执行修复后的模型，与独立 INT64 参考实现比较，并检验被篡改的图。直接将大量矩阵常量交给 Lean 内核归约的成本显著高于编译后的检查器，建议先对小规模投影生成证书。复核失败或内核检查超过 90 秒会返回错误。L5 结论限于该格式下成功重放的记录。文件来源、解析、从计算图提取操作数、摘要计算和真实设备执行仍需信任。实测相符仅覆盖所采集的输入行。
 
 可选的[回放脚本](scripts/replay_quantization.py)按摘要从本地 [lean-quantization](https://github.com/shencebebetterme/lean-quantization) 仓库中读取三份数据。oneDNN 的预填充和解码两次记录中，饱和通道增量分别为 −16,696 和 21,613。在主投影的 24 种顺序下，修复后都与宽累加记录的 −17,018 和 26,046 一致。MLAS 回放则重建第 2,246 和第 2,247 项对第 62 列的影响，逐行匹配 2,002 条记录，其中 1,970 条发生变化。该脚本仅比较这些局部记录，不运行完整模型，也不依赖配套项目的构建。
+
+## 审计打包后的 VNNI 投影
+
+长度为 **37 字节**的点积需要三个 16 字节块。[实际编译的 C 内核](scripts/vnni_kernel.c)分别用激活零点 113 和权重零点 −17 填充最后 11 个位置。若零点交叉项仍按 37 项计算，即使全部乘积和累加器都正确，最终输出也会多出 **21,131**。下表将五次 C 实测与 ONNX Runtime CPU 在原始逻辑输入上单独执行的 `MatMulInteger` 对照。
+
+| 采集记录 | K | 交叉项计数 | C 输出 | ONNX CPU | 判定 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| [填充尾块](examples/vnni.json) | 37 | 48 | 37,626 | 37,626 | 通过 |
+| [四个完整块](examples/vnni-alt.json) | 64 | 64 | 906,176 | 906,176 | 通过 |
+| [沿用逻辑长度](examples/vnni-bad-count.json) | 37 | 37 | 58,757 | 37,626 | 拒绝错误计数 |
+| [互换两个打包权重](examples/vnni-swap.json) | 37 | 48 | 37,626 | 37,626 | 拒绝错误布局 |
+| [互换后更改输入](examples/vnni-probe.json) | 37 | 48 | 7,791 | 906 | 拒绝错误布局 |
+
+两类错误均由本地 C 测试程序主动注入。第四次运行中，物理位置 0 和 1 都读取 255，互换权重 127 和 100 后，所有寄存器快照、合并结果和最终标量都相同。只把逻辑输入的第 0 个字节从 255 改为 0，输出就相差 **6,885**。[联合 Lean 测试](tests/VNNI.lean.in)核对这些实测值，推翻交换后对所有输入都正确的结论，还证明计数修复后的记录与第一份实测逐字段相同。
+
+### 离线复验
+
+执行 `lake build` 后，使用单独的[记录检查器](scripts/vnni.py)。复验只需要 Python 3.10 以上版本、标准库和 Lean，无需 VNNI 处理器或 ONNX 依赖。
+
+```sh
+out=$(mktemp -d)
+python3 -S scripts/vnni.py examples/vnni.json --write "$out/Good.lean"
+python3 -S scripts/vnni.py examples/vnni.json --verify "$out/Good.lean"
+python3 -S scripts/vnni.py examples/vnni-bad-count.json --write "$out/Bad.lean" || test "$?" = 1
+python3 -S scripts/vnni.py examples/vnni-bad-count.json --verify "$out/Bad.lean" || test "$?" = 1
+```
+
+命令输出 JSON。通过时返回 0，已由内核证明拒绝时返回 1。`--write` 要求新路径。拒绝证书记录检查失败，布局和计算记录自洽时还证明具体差值，并检查假设修正计数后的记录。原始记录仍然失败。格式有误、读写异常、内核复验失败或超过 90 秒均返回 2。`--verify` 将完整证书与重新生成的源码逐字节比较，包括 JSON 原始字节的 SHA-256。过期证书返回 2 并报告 `certificate mismatch`。Lean 只以 `--trust=0` 编译本地重新生成的证明。
+
+### 记录格式与保证范围
+
+每份版本 1 的 JSON 包含一行 U8 激活 `x`、一列 S8 权重 `w`、两个标量零点 U8 `za` 和 S8 `zw`，以及 `0..K−1` 的排列 `order`。物理位置 `i` 读取逻辑位置 `order[i]`。`packedX` 和 `packedW` 分别按各自零点补齐到 `P = 16 × ceil(K / 16)`。该检查器接受 1 至 128 个逻辑位置，文件上限为 64 KiB，只接受整数数值，拒绝重复或多余的键。原有 `lean-audit` 图格式依旧要求权重零点为 0。
+
+每次交替执行 `VPDPBUSD` 后，`seen.states` 都按偶数块、奇数块的顺序保存两个寄存器，各含四个 32 位整数。每个整数累加四个 U8 × S8 乘积。`seen.merged` 逐位置合并两个寄存器。检查器核对最终横向求和 `raw`、物理字节和 `sumX` 与 `sumW`、C 输出 `output` 和独立的 `onnx` 输出。规范记录要求 `crossK = P`。报告中的 `layout` 检查输入字节、顺序及计数范围，`replay` 比较记录值与物理模型。错误计数样例的这两项都为真，但未通过计数必须等于物理长度的结构检查。
+
+```text
+output = raw − za × sumW − zw × sumX + crossK × za × zw
+output − Σᵢ (xᵢ − za)(wᵢ − zw) = (crossK − P) × za × zw
+```
+
+[Registers](DeploymentAudit/VNNI/Registers.lean)证明每个累加前缀在模 2³² 下的总和及八个 32 位值。每个寄存器只接收对应奇偶性的块，第 `j` 项累加块内偏移 `4 × j` 至 `4 × j + 3` 的四个乘积。测试中即使两个寄存器的改动恰好抵消、全部前缀合并结果都相同，检查器仍会拒绝。[Projection](DeploymentAudit/VNNI/Projection.lean)对任意联合排列、K 不超过 16,384、计数在 0 至 P 范围内的情形，证明上述有符号误差公式。[VNNI.sound](DeploymentAudit/VNNI.lean)同时证明采集行和任意合法 U8 输入行在该模型下使用实存权重时的结果。计数错误恰好在至少一个零点为 0 时不会改变输出。结构检查仍会拒绝这类记录。模型修复从实测输出扣除偏差，保留两份字节序列和全部寄存器快照。
+
+### 可选的 CPU 复采
+
+实测环境为支持 AVX-512F、VL 和 VNNI 的 x86-64 Linux，使用 GCC 11.5.0、GNU objdump 2.35.2、Python 3.13.2 和[固定版本的 ONNX 依赖](requirements-onnx.txt)。[采集脚本](scripts/capture_vnni.py)从反汇编中检查两个 XMM 点积目标寄存器和 32 位合并指令。输出目录须为空或尚未创建。
+
+```sh
+out=$(mktemp -d)
+.venv/bin/python scripts/capture_vnni.py "$out/live" --sweep
+PYTHON="$PWD/.venv/bin/python" scripts/check.sh --vnni
+```
+
+扫描将 2,048 次 C 执行与 ONNX Runtime CPU 对照，并用整数模拟器检查寄存器中记录的 73,728 个 32 位值。960 次错误计数中，600 次改变输出，360 次因零点取值而未显现。可选测试还启用 GCC 越界和未定义行为陷阱，执行 [65,536 次标量对照](tests/vnni_bounds.c)。五份归档记录可逐一在 Lean 内核中复验。其余扫描提供差分证据。有界 L5 保证依赖采集、解析和哈希准确，未证明编译器、处理器、运行时分派、任意其他内核或后续浮点运算的正确性。

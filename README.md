@@ -6,6 +6,8 @@ This tool checks **every pairing** for U8 × S8 projections, emits a concrete fa
 
 [Replay a proof](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-quant-audit)
 
+For nonzero weight zero points, [audit a packed VNNI projection](#audit-a-packed-vnni-projection) against ONNX Runtime CPU.
+
 ## When a new packing saturates
 
 **Can a quantized projection pass today's test and change under a different weight packing?**
@@ -69,7 +71,7 @@ operands, execute it, and verify the actual protobuf files too.
 | `repair SOURCE NEW` | Compute the canonical split, serialize to a fresh file, read it back, verify the exact normalized target with compiled Lean and publish without overwriting an existing file. |
 | `compare SOURCE TARGET` | Check the canonical operands, site order, names, zero points, shared Gather indices, shapes and ONNX ports. Report the first difference. A different valid decomposition can fail this contract. |
 | `verify SOURCE TARGET` | Run the comparison and replay a closed Lean proof on success. Add both `--rows FILE` and `--observed FILE` to include a complete captured batch. |
-| `observe MODEL.onnx ROWS` | Run the validated ONNX file with ONNX Runtime CPU and emit the resulting INT32 output batches for `--observed`. This is the only command that executes a backend. |
+| `observe MODEL.onnx ROWS` | Run the validated ONNX file with ONNX Runtime CPU and emit the resulting INT32 output batches for `--observed`. This is the only `lean-audit` subcommand that executes a backend. |
 | `run MODEL ROWS` | Simulate saturating pairs in file order. `--wide` uses exact centered arithmetic. `--order i,j,...` permutes primary lanes jointly for weights and activations in each site of matching K. The residual retains file order. `--observed FILE` compares every output cell. |
 
 Exit 0 means success. Exit 1 means an unsafe check, a comparison mismatch or observed differences. Exit 2 covers invalid input, unsupported graphs, I/O errors and failed proof replay. Results are JSON on stdout. Failures to process data go to stderr.
@@ -127,6 +129,59 @@ scripts/check.sh
 python3 scripts/replay_quantization.py ../lean-quantization
 ```
 
-The offline suite builds with warnings as errors, audits library dependencies, runs `leanchecker`, rebinds all three committed examples, tests every one of the 65,536 signed-byte pairs, checks small permutations and exercises K = 16,384. The optional ONNX suite runs repaired models on ONNX Runtime CPU with optimization disabled and enabled, compares them with independent INT64 references and rejects altered graphs. Compiled checks handle larger operands than kernel reduction of literal certificates. Keep replay inputs small, especially for dense matrices. A replay failure or 90-second kernel timeout returns an error. The L5 claim applies to replayed records within this grammar. File provenance, parsing, the conversion of the graph to stored operands, hash computation and execution on a real device remain trusted. The observed sample establishes agreement on those particular rows.
+The offline suite builds with warnings as errors, audits library dependencies, runs `leanchecker`, rebinds the three committed Lean certificates, tests every one of the 65,536 signed-byte pairs, checks small permutations and exercises K = 16,384. The optional ONNX suite runs repaired models on ONNX Runtime CPU with optimization disabled and enabled, compares them with independent INT64 references and rejects altered graphs. Compiled checks handle larger operands than kernel reduction of literal certificates. Keep replay inputs small, especially for dense matrices. A replay failure or 90-second kernel timeout returns an error. The L5 claim applies to replayed records within this grammar. File provenance, parsing, the conversion of the graph to stored operands, hash computation and execution on a real device remain trusted. The observed sample establishes agreement on those particular rows.
 
 The optional [trace adapter](scripts/replay_quantization.py) reads three data files by digest from a [lean-quantization](https://github.com/shencebebetterme/lean-quantization) checkout with matching captures. It replays oneDNN prefill and decode lane increments of −16,696 and 21,613. The repaired increments equal the captured wide increments of −17,018 and 26,046 for all 24 primary orders. For MLAS it reconstructs the contribution of slots 2,246 and 2,247 to column 62, matching the recorded change on 2,002 rows, including 1,970 nonzero changes. Only those local observations are compared. The adapter neither runs the complete models nor requires the sibling project to build.
+
+## Audit a packed VNNI projection
+
+A **37-byte** dot product uses three 16-byte blocks. The [compiled C kernel](scripts/vnni_kernel.c) fills the remaining 11 lanes with the two zero points, 113 and −17. Using 37 in the zero-point cross term raises the output by **21,131** even though every raw product and accumulator is correct. The table compares five captured runs against a separate ONNX Runtime CPU `MatMulInteger` execution on the logical operands.
+
+| Recording | K | Count | C result | ONNX CPU | Verdict |
+| --- | ---: | ---: | ---: | ---: | --- |
+| [Padded tail](examples/vnni.json) | 37 | 48 | 37,626 | 37,626 | Accept |
+| [Four full blocks](examples/vnni-alt.json) | 64 | 64 | 906,176 | 906,176 | Accept |
+| [Logical count](examples/vnni-bad-count.json) | 37 | 37 | 58,757 | 37,626 | Reject count |
+| [Two packed weights exchanged](examples/vnni-swap.json) | 37 | 48 | 37,626 | 37,626 | Reject layout |
+| [Same exchange with a probe row](examples/vnni-probe.json) | 37 | 48 | 7,791 | 906 | Reject layout |
+
+The two faults were injected in the local C harness. In the fourth run, physical lanes 0 and 1 both read 255. Exchanging weights 127 and 100 leaves all register snapshots, the merge and the scalar unchanged. Changing just logical input byte 0 from 255 to 0 exposes a **6,885** difference. The [joint Lean test](tests/VNNI.lean.in) checks these observations, refutes universal agreement after that exchange and proves that repairing the count yields exactly the first record.
+
+### Offline replay
+
+After `lake build`, use the separate [trace CLI](scripts/vnni.py) with Python 3.10+ and the standard library. No VNNI CPU or ONNX package is needed for replay.
+
+```sh
+out=$(mktemp -d)
+python3 -S scripts/vnni.py examples/vnni.json --write "$out/Good.lean"
+python3 -S scripts/vnni.py examples/vnni.json --verify "$out/Good.lean"
+python3 -S scripts/vnni.py examples/vnni-bad-count.json --write "$out/Bad.lean" || test "$?" = 1
+python3 -S scripts/vnni.py examples/vnni-bad-count.json --verify "$out/Bad.lean" || test "$?" = 1
+```
+
+The CLI emits JSON and returns 0 for agreement or 1 for a proved rejection. `--write` requires a fresh path. A negative certificate records the failed predicate and, when layout and execution agree, the exact output difference and a check on the hypothetical corrected record. The original still fails. Malformed data, I/O errors, a 90-second timeout or a kernel failure return 2. `--verify` compares the entire regenerated source, including the SHA-256 of the JSON bytes. A stale proof returns 2 with `certificate mismatch`. Only the freshly rendered source runs through Lean with `--trust=0`.
+
+### Trace and guarantee
+
+Each version 1 JSON object contains one U8 row `x`, one S8 column `w`, scalar U8 `za`, scalar S8 `zw` and a permutation `order` of `0..K−1`. Physical lane `i` reads logical position `order[i]`. Both `packedX` and `packedW` include zero-point padding to width `P = 16 × ceil(K / 16)`. The trace CLI accepts 1–128 logical lanes and up to 64 KiB. It requires integer fields and rejects unknown or duplicate keys. The original `lean-audit` graph grammar still requires `zw = 0`.
+
+`seen.states` stores both four-dword registers after each alternating `VPDPBUSD` step, even then odd. Each dword receives four U8 × S8 products. `seen.merged` adds the registers lane by lane. The checker verifies the final horizontal sum `raw`, both physical sums `sumX` and `sumW`, the C `output` and the independent `onnx` cell. A canonical capture requires `crossK = P`. In the report, `layout` checks the input bytes, order and count range. `replay` compares the recorded values with the physical model. For the bad count both are true but the structural count check fails.
+
+```text
+output = raw − za × sumW − zw × sumX + crossK × za × zw
+output − Σᵢ (xᵢ − za)(wᵢ − zw) = (crossK − P) × za × zw
+```
+
+[Registers](DeploymentAudit/VNNI/Registers.lean) proves both the total and each of the eight dwords at every prefix modulo 2³². A dword at index `j` receives exactly the four products at offsets `16 × block + 4 × j` through `16 × block + 4 × j + 3` for its bank’s block parity. The tests reject opposite changes in two banks that preserve all prefix merges. [Projection](DeploymentAudit/VNNI/Projection.lean) proves the signed error formula for joint permutations, K up to 16,384 and counts in 0…P. [VNNI.sound](DeploymentAudit/VNNI.lean) proves agreement for the captured row and every legal U8 row under this model with the stored weight bytes. A wrong count can be invisible exactly when a zero point vanishes. The structural check still rejects it. The modeled repair subtracts the bias from the measured output, retaining both byte streams and the complete journal.
+
+### Optional CPU recapture
+
+Tested on x86-64 Linux with AVX-512F, VL and VNNI, GCC 11.5.0, GNU objdump 2.35.2, Python 3.13.2 and [the pinned ONNX packages](requirements-onnx.txt). The [capture script](scripts/capture_vnni.py) checks for two XMM dot-product destinations and a dword merge in the disassembly. Use a fresh or empty output directory.
+
+```sh
+out=$(mktemp -d)
+.venv/bin/python scripts/capture_vnni.py "$out/live" --sweep
+PYTHON="$PWD/.venv/bin/python" scripts/check.sh --vnni
+```
+
+The sweep compares 2,048 C executions with ONNX Runtime CPU and checks 73,728 register dwords against the integer simulator. Of 960 wrong counts, 600 shifted the scalar and 360 were masked by a zero point. The optional suite also runs [65,536 scalar comparisons](tests/vnni_bounds.c) with GCC bounds and undefined-behavior traps enabled. The five archived captures have individual kernel replays. The sweep provides differential evidence. The bounded L5 guarantee assumes faithful capture, decoding and hashing. It does not establish correctness of the compiler, processor, runtime dispatch, arbitrary kernels or downstream floating-point operations.

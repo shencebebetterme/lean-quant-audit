@@ -1,0 +1,63 @@
+/- tests/test_vnni.py prepends all five regenerated certificates, each
+   in a separate namespace. These tests compare the actual typed inputs. -/
+namespace VNNIControl
+open DeploymentAudit.VNNI
+set_option maxRecDepth 16384
+set_option maxHeartbeats 8000000
+
+def good := Good.VNNIReplay.sample
+def count := Count.VNNIReplay.sample
+def swapped := Swap.VNNIReplay.sample
+def probe := Probe.VNNIReplay.sample
+
+example : good ≠ Alt.VNNIReplay.sample := by decide +kernel
+example : count.check ≠ true := by decide +kernel
+example : ¬ Agreement count := fun h => absurd h.captured (by decide +kernel)
+
+-- The hypothetical repair equals the second execution, down to the
+-- physical bytes, register snapshots and independently measured scalar.
+example : count.repair = good := by decide +kernel
+
+example (x : List Int) (len : x.length = count.w.length)
+    (valid : ∀ y ∈ x, DeploymentAudit.U8 y) :
+    (count.deploy x).output = count.ideal x + 21131 := by
+  have ok : count.layout = true := Count.VNNIReplay.layout
+  rw [(Trace.response ok x len valid).1, show count.offset = 21131 by decide +kernel]
+
+-- Exactly one edit to the first capture reproduces the swapped capture.
+def edited := { good with packedW := (good.packedW.take 2).reverse ++ good.packedW.drop 2 }
+
+example : edited = swapped ∧ edited.seen = good.seen ∧ edited.replay = true := by decide +kernel
+example : edited.check ≠ true := by decide +kernel
+example : probe.x = good.x.set 0 0 ∧ probe.w = good.w ∧ probe.order = good.order ∧
+    probe.packedW = edited.packedW ∧ probe.za = good.za ∧ probe.zw = good.zw ∧
+    probe.crossK = good.crossK := by decide +kernel
+
+-- Compare the model on the distinguishing input with the C and ORT reruns.
+example : (edited.deploy probe.x).output = probe.seen.output ∧
+    edited.ideal probe.x = probe.seen.onnx ∧ probe.seen.output - probe.seen.onnx = 6885 := by
+  decide +kernel
+
+example : ¬ Agreement edited := by
+  intro h
+  have wrong := h.every probe.x (by decide +kernel) (by decide +kernel)
+  exact absurd wrong (by decide +kernel)
+
+-- Offset one dword in each bank by opposite amounts in the second
+-- snapshot. Even all prefix merges together miss this corruption.
+def balanced := { good with seen := { good.seen with
+    states := good.seen.states.modify 1 fun s =>
+      { even := { s.even with a := s.even.a + 1 }
+        odd := { s.odd with a := s.odd.a - 1 } } } }
+
+example : balanced.seen.output = good.seen.output ∧
+    balanced.seen.states.map (fun s => s.words.merge) =
+      good.seen.states.map (fun s => s.words.merge) ∧
+    balanced.check = false := by decide +kernel
+
+example : ¬ Agreement balanced := by
+  intro h
+  have wrong := h.slots 1 balanced.seen.states[1] (by decide +kernel) false 0
+  exact absurd wrong (by decide +kernel)
+
+end VNNIControl
