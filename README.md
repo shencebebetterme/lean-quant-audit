@@ -1,6 +1,12 @@
 # Lean Quantization Audit
 
-[中文说明](README.zh-CN.md) · [Executable counterexample](examples/Counterexample.lean) · [Repair certificate](examples/Report.lean) · [Main theorem](DeploymentAudit/Plan.lean) · [Lean Portfolio](https://github.com/shencebebetterme/lean-portfolio)
+[中文说明](README.zh-CN.md) · [Executable counterexample](examples/Counterexample.lean) · [Repair certificate](examples/Report.lean) · [Main theorem](DeploymentAudit/Plan.lean) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory)
+
+This tool checks **every pairing** for U8 × S8 projections, emits a concrete failure, writes an exact two-pass replacement when needed and rechecks the stored operands. A Lean proof covers all U8 rows and independent lane orders in both passes. The [ONNX Runtime quantization guide](https://onnxruntime.ai/docs/performance/model-optimizations/quantization.html#data-type-selection) describes the relevant U8S8 saturation risk. Backend selection and observed behavior depend on the actual deployment.
+
+[Replay a proof](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-quant-audit)
+
+## When a new packing saturates
 
 **Can a quantized projection pass today's test and change under a different weight packing?**
 Yes. Take the signed column `[127, 1, 127, 1]`, activation `[255, 0, 255, 0]` and activation zero point 7. Each adjacent pair in the file is safe. Put lanes 0 and 2 together and the first raw pair sum of 64,770 saturates to 32,767. The centered output changes by **−32,003**.
@@ -9,8 +15,6 @@ Yes. Take the signed column `[127, 1, 127, 1]`, activation `[255, 0, 255, 0]` an
 | --- | ---: | ---: | ---: |
 | `0,1,2,3` | 62,978 | 62,978 | 62,978 |
 | `0,2,1,3` | 30,975 | 62,978 | 62,978 |
-
-This tool checks **every pairing** for U8 × S8 projections, emits a concrete failure, writes an exact two-pass replacement when needed and rechecks the stored operands. A Lean proof covers all U8 rows and independent lane orders in both passes. The [ONNX Runtime quantization guide](https://onnxruntime.ai/docs/performance/model-optimizations/quantization.html#data-type-selection) describes the relevant U8S8 saturation risk. Backend selection and observed behavior depend on the actual deployment.
 
 ## Reproduce the example
 

@@ -1,6 +1,12 @@
 # Lean Quantization Audit · 量化部署审计
 
-[English](README.md) · [可执行反例](examples/Counterexample.lean) · [修复证书](examples/Report.lean) · [主定理](DeploymentAudit/Plan.lean) · [Lean 项目目录](https://github.com/shencebebetterme/lean-portfolio/blob/main/README.zh-CN.md)
+[English](README.md) · [可执行反例](examples/Counterexample.lean) · [修复证书](examples/Report.lean) · [主定理](DeploymentAudit/Plan.lean) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory/blob/main/README.zh-CN.md)
+
+工具覆盖 U8 × S8 投影的**所有配对方式**。它可以定位反例，按需生成两次投影加一次求和的修复图，并从写入磁盘的文件重新读取权重、索引和连线。Lean 证明覆盖全部合法激活输入，允许两次投影各自选择不同的打包顺序。[ONNX Runtime 量化指南](https://onnxruntime.ai/docs/performance/model-optimizations/quantization.html#data-type-selection)介绍了相关的 U8S8 饱和风险。实际运行是否触发饱和取决于硬件和后端选择。
+
+[复验命令与证明](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-quant-audit)
+
+## 重排后出现饱和
 
 **同一个量化投影，换一种打包顺序，结果会变吗？** 取权重列 `[127, 1, 127, 1]`、激活 `[255, 0, 255, 0]`，激活零点设为 7。按文件顺序检查，相邻的两对都安全。把第 0 项和第 2 项放在一起，两个乘积之和为 64,770，经过有符号 16 位饱和运算后只剩 32,767。扣除零点补偿后，最终输出也少了 **32,003**。
 
@@ -8,8 +14,6 @@
 | --- | ---: | ---: | ---: |
 | `0,1,2,3` | 62,978 | 62,978 | 62,978 |
 | `0,2,1,3` | 30,975 | 62,978 | 62,978 |
-
-工具覆盖 U8 × S8 投影的**所有配对方式**。它可以定位反例，按需生成两次投影加一次求和的修复图，并从写入磁盘的文件重新读取权重、索引和连线。Lean 证明覆盖全部合法激活输入，允许两次投影各自选择不同的打包顺序。[ONNX Runtime 量化指南](https://onnxruntime.ai/docs/performance/model-optimizations/quantization.html#data-type-selection)介绍了相关的 U8S8 饱和风险。实际运行是否触发饱和取决于硬件和后端选择。
 
 ## 快速复现
 
