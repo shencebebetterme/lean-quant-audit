@@ -7,6 +7,8 @@ open Lean
 #print axioms DeploymentAudit.optimal
 #print axioms DeploymentAudit.clean_iff
 #print axioms DeploymentAudit.Witness.deploy_counterexample
+#print axioms DeploymentAudit.Witness.effect
+#print axioms DeploymentAudit.allSchedules
 #print axioms DeploymentAudit.partial_fits
 
 run_cmd do

@@ -31,7 +31,9 @@ def clip (c : Limits) (x : Int) : Int :=
   (↑(min (pos x) c.upper) : Int) - ↑(min (neg x) c.lower)
 
 def mainWeights (xs : List Int) := xs.map (clip (limits xs))
-def correction (xs : List Int) := xs.map fun x => x - clip (limits xs) x
+def correction (xs : List Int) :=
+  let c := limits xs
+  xs.map fun x => x - clip c x
 
 theorem clip_byte {x : Int} (h : S8 x) (c : Limits) : S8 (clip c x) := by
   unfold S8 clip pos neg at *

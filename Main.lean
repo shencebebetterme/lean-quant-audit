@@ -37,12 +37,13 @@ def scores (wide : Bool) (s : Sample) : Except String (List (List Int)) := do
 
 def dispatch (cmd : String) (j : Json) : Except String Json := do
   match cmd with
-  | "propose" =>
+  | "propose" | "inspect" =>
     let ss ← fromJson? (α := List Source) j
     unless planOK ss do throw "unsupported source"
-    return Json.mkObj [("targets", toJson (ss.map Source.repair)),
-                       ("costs", toJson (ss.map Source.cost)),
-                       ("safe", toJson (ss.map Source.single))]
+    let status := [("costs", toJson (ss.map Source.cost)),
+                   ("safe", toJson (ss.map Source.single))]
+    if cmd == "inspect" then return Json.mkObj status
+    return Json.mkObj (("targets", toJson (ss.map Source.repair)) :: status)
   | "verify" =>
     let r ← fromJson? (α := Candidate) j
     return toJson (verify r.sources r.targets r.cost)
@@ -52,7 +53,7 @@ def dispatch (cmd : String) (j : Json) : Except String Json := do
   | "wide" | "pair" =>
     let samples ← fromJson? (α := List Sample) j
     return toJson (← samples.mapM (scores (cmd == "wide")))
-  | _ => throw "expected propose, verify, witness, pair or wide"
+  | _ => throw "expected propose, inspect, verify, witness, pair or wide"
 
 def main (args : List String) : IO UInt32 := do
   let raw ← (← IO.getStdin).readToEnd
