@@ -3,6 +3,10 @@ import DeploymentAudit
 
 open Lean
 
+#print axioms DeploymentAudit.Capture.agrees
+#print axioms DeploymentAudit.Archive.equivalent
+#print axioms DeploymentAudit.Archive.ports_preserved
+#print axioms DeploymentAudit.Archive.all_safe
 #print axioms DeploymentAudit.verify_sound
 #print axioms DeploymentAudit.optimal
 #print axioms DeploymentAudit.realized

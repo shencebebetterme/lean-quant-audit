@@ -17,8 +17,12 @@ def unique(pairs):
     return obj
 
 
+def decode_json(data):
+    return json.loads(data.decode("utf-8"), object_pairs_hook=unique)
+
+
 def read_json(path):
-    return json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=unique)
+    return decode_json(Path(path).read_bytes())
 
 
 def integer(x, lo, hi):
@@ -76,7 +80,7 @@ def decode_model(path, data):
         obj, ports = load(data)
     else:
         require(path.suffix == ".json", "model path must end in .json or .onnx")
-        obj, ports = json.loads(data.decode("utf-8"), object_pairs_hook=unique), None
+        obj, ports = decode_json(data), None
     return validate(obj), ports
 
 

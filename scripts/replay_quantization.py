@@ -36,7 +36,7 @@ def certify(source):
     targets, _ = propose(source)
     verdict, claim = comparison(source, targets)
     require(verdict["ok"], "normalized operand check failed")
-    replay(certificate(claim, {}), None)
+    replay(certificate(claim, {}, (source, None), (targets, None)), None)
     return targets, verdict
 
 

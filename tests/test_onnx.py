@@ -38,8 +38,10 @@ def base(batch="rows"):
     return h.make_model(g, ir_version=9, opset_imports=[h.make_opsetid("",18)])
 
 
-def cpu(path, rows):
+def cpu(path, rows, optimized=True):
     options = ort.SessionOptions()
+    options.graph_optimization_level = (ort.GraphOptimizationLevel.ORT_ENABLE_ALL if optimized
+                                        else ort.GraphOptimizationLevel.ORT_DISABLE_ALL)
     options.inter_op_num_threads = options.intra_op_num_threads = 1
     session = ort.InferenceSession(str(path), sess_options=options, providers=["CPUExecutionProvider"])
     return {p.name: x.tolist() for p,x in zip(session.get_outputs(),
@@ -75,7 +77,8 @@ class ONNX(unittest.TestCase):
         for rows in [ROWS,ROWS[:1], np.random.default_rng(8).integers(0,256,size=(31,5)).tolist()]:
             matrix = np.asarray(rows,dtype=np.int64)
             expected = {"Y": ((matrix-127) @ W).tolist(), "Q": (matrix @ Q).tolist()}
-            self.assertEqual(cpu(self.out, {"x":rows}), expected)
+            for optimized in (False, True):
+                self.assertEqual(cpu(self.out, {"x":rows}, optimized), expected)
             self.assertEqual(evaluate(src, {"x":rows}, wide=True), expected)
 
     def test_json_to_onnx(self):
@@ -97,16 +100,50 @@ class ONNX(unittest.TestCase):
         self.assertEqual(source.read_bytes(), encode_model(source,sites))
         rows = ROOT/"examples/rows.json"
         run("repair",source,self.out)
+        self.assertEqual(self.out.read_bytes(), (ROOT/"examples/fanout.repaired.onnx").read_bytes())
         observed = run("observe",self.out,rows)
+        self.assertEqual(observed, json.loads((ROOT/"examples/cpu.json").read_bytes()))
         self.assertEqual(observed["outputs"], cpu(self.out,json.loads(rows.read_text())))
         capture = self.d/"capture.json"
         capture.write_text(json.dumps(observed))
         match = run("run",source,rows,"--wide","--observed",capture)
         self.assertEqual(match,dict(matches=True,cells=12,mismatches=0))
+        args = ["verify", source, self.out, "--rows", rows, "--observed", capture]
+        self.assertEqual(run(*args, "--certificate", self.proof)["observation"], match)
+        self.assertTrue(run(*args, "--require-certificate", self.proof)["replayed"])
+        self.assertIn("theorem observations", self.proof.read_text())
+        for i in (1, 2):
+            changed = onnx.load(args[i])
+            changed.doc_string = "only the serialized metadata changed"
+            updated = args.copy()
+            updated[i] = model_output(self.d/"alternate.onnx", changed)
+            self.assertTrue(run("compare", *updated[1:3])["ok"])
+            stale = run(*updated, "--require-certificate", self.proof, status=2)
+            self.assertIn("does not match", stale["error"])
         for bad in [[1,2,3],[1,2,3,-1],[1,2,3,256],[0,0,0,False]]:
             capture.write_text(json.dumps({"x":[bad]}))
             run("observe",self.out,capture,status=2)
         run("observe",source.with_suffix(".json"),rows,status=2)
+
+    def test_multiple_inputs(self):
+        graph = base()
+        graph.graph.input.append(h.make_tensor_value_info("second", T.UINT8, ["rows", 5]))
+        graph.graph.node[1].input[0] = "second"
+        model_output(self.src, graph)
+        run("repair", self.src, self.out)
+        rows, observed = self.d/"rows.json", self.d/"cpu.json"
+        rows.write_text(json.dumps({"x": ROWS, "second": ROWS[::-1]}))
+        recorded = run("observe", self.out, rows)
+        observed.write_text(json.dumps(recorded))
+        args = ["verify", self.src, self.out, "--rows", rows, "--observed", observed]
+        checked = run(*args, "--certificate", self.proof)
+        self.assertEqual(checked["observation"]["cells"], 15)
+        changing = onnx.load(self.out)
+        changing.graph.input.reverse()
+        diff = run("verify", self.src, model_output(self.d/"swapped.onnx", changing), status=1)
+        self.assertEqual(diff["difference"]["field"], "onnx_ports")
+        rows.write_text(json.dumps({"x": ROWS, "second": ROWS[:1]}))
+        self.assertIn("dynamic batch", run(*args, status=2)["error"])
 
     def test_static_shape(self):
         model_output(self.src,base(5))

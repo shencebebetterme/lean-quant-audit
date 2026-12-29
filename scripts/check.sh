@@ -17,7 +17,7 @@ cd "$(dirname "$0")/.."
 export LEAN_NUM_THREADS="${LEAN_NUM_THREADS:-4}"
 py="${PYTHON:-python3}"
 lake --wfail build
-for file in tests/Examples.lean tests/Audit.lean examples/Report.lean examples/Counterexample.lean; do
+for file in tests/Examples.lean tests/Audit.lean; do
   lake env lean -DwarningAsError=true "$file"
 done
 lake env leanchecker DeploymentAudit Main
