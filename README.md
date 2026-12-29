@@ -157,6 +157,7 @@ python3 -S scripts/vnni.py examples/vnni.json --write "$out/Good.lean"
 python3 -S scripts/vnni.py examples/vnni.json --verify "$out/Good.lean"
 python3 -S scripts/vnni.py examples/vnni-bad-count.json --write "$out/Bad.lean" || test "$?" = 1
 python3 -S scripts/vnni.py examples/vnni-bad-count.json --verify "$out/Bad.lean" || test "$?" = 1
+python3 -S tests/test_vnni.py Replay.test_five_captures_together
 ```
 
 The CLI emits JSON and returns 0 for agreement or 1 for a proved rejection. `--write` requires a fresh path. A negative certificate records the failed predicate and, when layout and execution agree, the exact output difference and a check on the hypothetical corrected record. The original still fails. Malformed data, I/O errors, a 90-second timeout or a kernel failure return 2. `--verify` compares the entire regenerated source, including the SHA-256 of the JSON bytes. A stale proof returns 2 with `certificate mismatch`. Only the freshly rendered source runs through Lean with `--trust=0`.
@@ -166,6 +167,8 @@ The CLI emits JSON and returns 0 for agreement or 1 for a proved rejection. `--w
 Each version 1 JSON object contains one U8 row `x`, one S8 column `w`, scalar U8 `za`, scalar S8 `zw` and a permutation `order` of `0..K−1`. Physical lane `i` reads logical position `order[i]`. Both `packedX` and `packedW` include zero-point padding to width `P = 16 × ceil(K / 16)`. The trace CLI accepts 1–128 logical lanes and up to 64 KiB. It requires integer fields and rejects unknown or duplicate keys. The original `lean-audit` graph grammar still requires `zw = 0`.
 
 `seen.states` stores both four-dword registers after each alternating `VPDPBUSD` step, even then odd. Each dword receives four U8 × S8 products. `seen.merged` adds the registers lane by lane. The checker verifies the final horizontal sum `raw`, both physical sums `sumX` and `sumW`, the C `output` and the independent `onnx` cell. A canonical capture requires `crossK = P`. In the report, `layout` checks the input bytes, order and count range. `replay` compares the recorded values with the physical model. For the bad count both are true but the structural count check fails.
+
+The probe already has `replay=false` because the swapped weights give 7,791 while ONNX returns 906. That verdict alone cannot reveal a second error in a register. The capture script checks every C readback against the packed bytes and ONNX against the logical operands. The [joint Lean test](tests/VNNI.lean.in) reconstructs the entire probe from the first recording. Both checks reject a change from 0 to 42 in the inactive bank at `seen.states[0][1][3]`, even though both scalars stay fixed.
 
 ```text
 output = raw − za × sumW − zw × sumX + crossK × za × zw

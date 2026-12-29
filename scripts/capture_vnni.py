@@ -14,7 +14,7 @@ import onnx
 from onnx import TensorProto as T, helper as h
 import onnxruntime as ort
 
-from vnni import CAP, ROOT, classify, require
+from vnni import CAP, ROOT, classify, predict, require
 
 NORMAL, LOGICAL_COUNT, SWAPPED_WEIGHTS = range(3)
 Quad = c.c_int32 * 4
@@ -87,6 +87,9 @@ def measure(kernel, cpu, x, w, order, za, zw, mode):
     t = dict(version=1, za=za, zw=zw, x=x, w=w, order=order,
              packedX=m.packed_x[:width], packedW=m.packed_w[:width], crossK=m.cross_k, seen=seen)
     outcome = classify(t)
+    # The probe deliberately swaps weights in C. Check every C readback against
+    # the physical bytes and keep ONNX tied to the original logical column.
+    require(seen == dict(predict(t), onnx=exact), "physical journal or logical ONNX mismatch")
     expected_error, drift = None, 0
     if mode == LOGICAL_COUNT and k != width:
         expected_error, drift = "cross-term count", (k - width) * za * zw

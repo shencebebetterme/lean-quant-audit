@@ -29,9 +29,25 @@ def edited := { good with packedW := (good.packedW.take 2).reverse ++ good.packe
 
 example : edited = swapped ∧ edited.seen = good.seen ∧ edited.replay = true := by decide +kernel
 example : edited.check ≠ true := by decide +kernel
-example : probe.x = good.x.set 0 0 ∧ probe.w = good.w ∧ probe.order = good.order ∧
-    probe.packedW = edited.packedW ∧ probe.za = good.za ∧ probe.zw = good.zw ∧
-    probe.crossK = good.crossK := by decide +kernel
+
+-- Reconstruct the entire probe from the first capture. C uses the exchanged
+-- bytes, while the independent ONNX cell uses the original logical column.
+def matchesProbe (t : Trace) : Bool :=
+  let row := good.x.set 0 0
+  let packedX := pack edited.w.length edited.order edited.za row
+  let seen := { edited.deploy row with onnx := edited.ideal row }
+  decide (t = { edited with x := row, packedX := packedX, seen := seen })
+
+example : matchesProbe probe = true := by decide +kernel
+
+-- The probe's two scalars already disagree, so replay is false. A fault in
+-- the inactive bank must still fail the complete probe comparison.
+def corruptProbe := { probe with seen := { probe.seen with
+    states := probe.seen.states.modify 0 fun s => { s with odd := { s.odd with d := 42 } } } }
+
+example : probe.replay = false ∧ corruptProbe.replay = false ∧
+    corruptProbe.seen.output = probe.seen.output ∧ corruptProbe.seen.onnx = probe.seen.onnx ∧
+    matchesProbe corruptProbe = false := by decide +kernel
 
 -- Compare the model on the distinguishing input with the C and ORT reruns.
 example : (edited.deploy probe.x).output = probe.seen.output ∧

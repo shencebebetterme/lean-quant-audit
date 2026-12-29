@@ -158,6 +158,7 @@ python3 -S scripts/vnni.py examples/vnni.json --write "$out/Good.lean"
 python3 -S scripts/vnni.py examples/vnni.json --verify "$out/Good.lean"
 python3 -S scripts/vnni.py examples/vnni-bad-count.json --write "$out/Bad.lean" || test "$?" = 1
 python3 -S scripts/vnni.py examples/vnni-bad-count.json --verify "$out/Bad.lean" || test "$?" = 1
+python3 -S tests/test_vnni.py Replay.test_five_captures_together
 ```
 
 命令输出 JSON。通过时返回 0，已由内核证明拒绝时返回 1。`--write` 要求新路径。拒绝证书记录检查失败，布局和计算记录自洽时还证明具体差值，并检查假设修正计数后的记录。原始记录仍然失败。格式有误、读写异常、内核复验失败或超过 90 秒均返回 2。`--verify` 将完整证书与重新生成的源码逐字节比较，包括 JSON 原始字节的 SHA-256。过期证书返回 2 并报告 `certificate mismatch`。Lean 只以 `--trust=0` 编译本地重新生成的证明。
@@ -167,6 +168,8 @@ python3 -S scripts/vnni.py examples/vnni-bad-count.json --verify "$out/Bad.lean"
 每份版本 1 的 JSON 包含一行 U8 激活 `x`、一列 S8 权重 `w`、两个标量零点 U8 `za` 和 S8 `zw`，以及 `0..K−1` 的排列 `order`。物理位置 `i` 读取逻辑位置 `order[i]`。`packedX` 和 `packedW` 分别按各自零点补齐到 `P = 16 × ceil(K / 16)`。该检查器接受 1 至 128 个逻辑位置，文件上限为 64 KiB，只接受整数数值，拒绝重复或多余的键。原有 `lean-audit` 图格式依旧要求权重零点为 0。
 
 每次交替执行 `VPDPBUSD` 后，`seen.states` 都按偶数块、奇数块的顺序保存两个寄存器，各含四个 32 位整数。每个整数累加四个 U8 × S8 乘积。`seen.merged` 逐位置合并两个寄存器。检查器核对最终横向求和 `raw`、物理字节和 `sumX` 与 `sumW`、C 输出 `output` 和独立的 `onnx` 输出。规范记录要求 `crossK = P`。报告中的 `layout` 检查输入字节、顺序及计数范围，`replay` 比较记录值与物理模型。错误计数样例的这两项都为真，但未通过计数必须等于物理长度的结构检查。
+
+探测样例中，交换权重后的输出为 7,791，ONNX 输出为 906，因此 `replay` 已经为假。仅凭这个判定无法发现寄存器中的第二处错误。采集脚本按打包后的字节逐项核对 C 读数，并按原始逻辑输入核对 ONNX 结果。[联合 Lean 测试](tests/VNNI.lean.in)从第一份实测记录重建整份探测记录。即使两个标量都不变，把尚未参与累加的寄存器读数 `seen.states[0][1][3]` 从 0 改成 42 也会被这两项检查分别拒绝。
 
 ```text
 output = raw − za × sumW − zw × sumX + crossK × za × zw

@@ -211,6 +211,27 @@ class Replay(unittest.TestCase):
 
 if LIVE:
     class Live(unittest.TestCase):
+        def test_probe_second_fault(self):
+            import ctypes
+            from capture_vnni import Measurement, SWAPPED_WEIGHTS, compile_kernel, measure, session
+
+            probe = decode_json((ROOT / "examples/vnni-probe.json").read_bytes())
+            args = (probe["x"], probe["w"], probe["order"], probe["za"], probe["zw"], SWAPPED_WEIGHTS)
+            with tempfile.TemporaryDirectory() as d:
+                kernel, cpu = compile_kernel(Path(d)), session()
+                self.assertEqual(measure(kernel, cpu, *args), probe)
+
+                def corrupt(k, x, w, order, za, zw, mode, dest, size):
+                    ok = kernel(k, x, w, order, za, zw, mode, dest, size)
+                    # The first instruction leaves the odd bank untouched.
+                    m = ctypes.cast(dest, ctypes.POINTER(Measurement)).contents
+                    self.assertEqual(m.states[0][1][3], 0)
+                    m.states[0][1][3] = 42
+                    return ok
+
+                with self.assertRaisesRegex(ValueError, "physical journal"):
+                    measure(corrupt, cpu, *args)
+
         def test_capture(self):
             with tempfile.TemporaryDirectory() as d:
                 out = Path(d) / "fresh"
