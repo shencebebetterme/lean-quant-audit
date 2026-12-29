@@ -1,4 +1,4 @@
-name = "lean-deployment-audit"
+name = "lean-quant-audit"
 version = "0.1.0"
 defaultTargets = ["DeploymentAudit", "audit-core"]
 
