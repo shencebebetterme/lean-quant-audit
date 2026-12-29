@@ -1,0 +1,103 @@
+# 用 Lean 审计量化投影的部署结果
+
+[English](README.md) · [可执行反例](examples/Counterexample.lean) · [修复证书](examples/Report.lean) · [主定理](DeploymentAudit/Plan.lean)
+
+**同一个量化投影，换一种打包顺序，结果会变吗？** 取权重列 `[127, 1, 127, 1]`、激活 `[255, 0, 255, 0]`，激活零点设为 7。按文件顺序检查，相邻的两对都安全。把第 0 项和第 2 项放在一起，两个乘积之和为 64,770，经过有符号 16 位饱和运算后只剩 32,767。扣除零点补偿后，最终输出也少了 **32,003**。
+
+| 实际顺序 | 原投影 | 修复后 | 数学整数参考值 |
+| --- | ---: | ---: | ---: |
+| `0,1,2,3` | 62,978 | 62,978 | 62,978 |
+| `0,2,1,3` | 30,975 | 62,978 | 62,978 |
+
+工具覆盖 U8 × S8 投影的**所有配对方式**。它可以定位反例，按需生成两次投影加一次求和的修复图，并从写入磁盘的文件重新读取权重、索引和连线。Lean 证明覆盖全部合法激活输入，允许两次投影各自选择不同的打包顺序。[ONNX Runtime 量化指南](https://onnxruntime.ai/docs/performance/model-optimizations/quantization.html#data-type-selection)介绍了相关的 U8S8 饱和风险。实际运行是否触发饱和取决于硬件和后端选择。
+
+## 快速复现
+
+使用 Elan 安装 [Lean 4.35.0](lean-toolchain)，准备 Python 3.10 或更新版本。在仓库根目录执行以下命令。处理 JSON 只需 Python 标准库和 Lean 自带的库。
+
+```bash
+lake build
+out=$(mktemp -d)
+./lean-audit check examples/fanout.json --certificate "$out/Failure.lean" || test "$?" = 1
+./lean-audit repair examples/fanout.json "$out/fixed.json" --certificate "$out/Report.lean"
+./lean-audit check "$out/fixed.json"
+./lean-audit verify examples/fanout.json "$out/fixed.json" --certificate "$out/Report.lean"
+lake env lean "$out/Report.lean"
+```
+
+第一次检查会发现输出 `y` 有两列不安全。输出 `q` 保持原样。修复报告中的 `"mass":238` 表示残差权重绝对值之和为 238，`"gather_rows":[4,0]` 表示两处投影分别需要保留 4 行和 0 行来计算残差。[稀疏示例](examples/sparse.json)只需取出激活的第 2 和第 3 项，残差绝对值之和为 93。行列编号均从 0 开始。
+
+```bash
+./lean-audit run examples/fanout.json examples/rows.json --order 0,2,1,3 > "$out/observed.json"
+./lean-audit run examples/fanout.json examples/rows.json --wide \
+  --observed "$out/observed.json" || test "$?" = 1
+./lean-audit run "$out/fixed.json" examples/rows.json --order 0,2,1,3
+```
+
+共比较 12 个输出值，发现 4 处差异。第一处是表中的 `y[0,0]`。将 `observed.json` 换成自己采集的 INT32 输出即可核对一次真实运行。样本一致仅对这批数据成立。
+
+## 命令说明
+
+| 命令 | 行为 |
+| --- | --- |
+| `check MODEL` | 分别判断主投影和残差投影在所有配对下是否安全，统计不安全的列数，并为每处有风险的投影给出一个经 Lean 验证的反例。某个分支的误差在一次具体运行中可能被另一分支抵消。 |
+| `repair SOURCE NEW` | 计算规范修复方案，写到临时文件，重新读取并用编译后的 Lean 检查器比较全部操作数。通过后发布到新路径，已有文件不会被覆盖。 |
+| `compare SOURCE TARGET` | 对照规范修复，检查投影顺序、名称、连线、零点、形状、权重、共享 Gather 索引和 ONNX 接口，报告第一处差异。另一种数学上正确的分解也可能未通过这一严格检查。 |
+| `verify SOURCE TARGET` | 比较通过后，重新生成并用 Lean 内核复核具体实例的证明。 |
+| `run MODEL ROWS` | 默认按文件顺序模拟饱和运算。`--wide` 计算精确的中心化整数点积。`--order i,j,...` 同时重排主投影的激活与权重，要求每处投影的 K 都与排列长度一致。残差分支仍按文件顺序。`--observed FILE` 逐项比较给定的输出。 |
+
+成功时退出码为 0。检查发现风险、比较发现差异或运行结果不一致时返回 1。输入非法、图结构超出范围、I/O 错误和证明复核失败时返回 2。结果以 JSON 写到标准输出，处理失败时诊断信息写到标准错误。
+
+`check`、`repair` 和 `verify` 支持 `--certificate FILE.lean`。如果指定文件已存在，程序会逐字节比较重新生成的证书，只编译这次生成的内容。证书注释中的 SHA-256 来自解析时使用的同一份文件字节。即使只改了模型元数据，`compare` 仍可能通过，已有证书却会失配。单独运行 Lean 可核对证书内的规范化数据。要核对磁盘上的当前模型，请通过命令行重新验证。
+
+## 支持的文件格式
+
+JSON 中的权重按 **K 行 × N 个输出**排列。输出名称必须唯一，每个投影都直接读取图的外部输入。共享同一输入的投影必须使用相同的 K。名称须为非空可打印字符串。
+
+```json
+{"version":1,"sites":[{"name":"y","input":"x","zero":7,"weights":[[127],[7],[-5]]}]}
+```
+
+- 激活零点 `zero` 为 0 至 255 的整数，所有权重为 −128 至 127 的整数。K 范围为 1 至 16,384，N 为正数。权重零点固定为 0。
+- 上例修复后，首项主权重变为 121，并新增 `"gather":[0]` 和 `"residual":[[6]]`。索引无重复且严格递增，所有输出列共用同一组残差行。无需修复时两个字段都省略。
+- `run` 的输入按输入名给出非空 U8 行批次，例如 `{"x":[[255,255,0]]}`。实测输出以 `{"outputs":{"y":[[33267]]}}` 的格式提供，形状须一致，元素须为有符号 INT32。
+- `repair`、`compare` 和 `verify` 的源文件只接受尚未拆分的投影。`check` 和 `run` 均可读取源文件和修复后的文件。
+
+### 可选的 ONNX 适配器
+
+集成测试使用 Python 3.13 和[固定版本的依赖](requirements-onnx.txt)。
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements-onnx.txt
+.venv/bin/python lean-audit repair examples/sparse.json "$out/fixed.onnx"
+.venv/bin/python lean-audit verify examples/sparse.json "$out/fixed.onnx"
+PYTHON="$PWD/.venv/bin/python" scripts/check.sh --onnx
+```
+
+对已有 ONNX 文件可执行 `repair original.onnx fixed.onnx`。适配器接受若干独立的二维 [MatMulInteger](https://onnx.ai/onnx/operators/onnx__MatMulInteger.html) 投影。输入类型为 U8，权重是内嵌的 S8 常量，输出类型为 INT32。批大小可以固定、使用符号或留空。激活零点可省略或提供一个 U8 标量。权重零点可省略，也可提供全零的标量或长度为 N 的向量。仅接受单一默认域，opset 从 13 到当前安装版本所支持的上限，IR 版本从 7 起。
+
+修复结果保留单个投影，或先沿 K 轴执行 [Gather](https://onnx.ai/onnx/operators/onnx__Gather.html) 来计算残差投影，再按主投影、残差投影的顺序执行 [Add](https://onnx.ai/onnx/operators/onnx__Add.html)。读取时会检查两个分支的激活来源、零点、索引和形状。Gather 使用一维 INT32 或 INT64 索引。ONNX 到 ONNX 的修复保留输入输出接口顺序、类型、形状、IR 和 opset，重新生成内部名称和元数据。JSON 到 ONNX 默认使用 IR 9、opset 18，为每个输入分配动态批大小。
+
+适配器会拒绝未使用的节点或常量、外部权重、可覆盖的初始化器、共享中间结果、训练图、自定义域及范围外的算子。对于更大的网络，需先提取独立投影。工具不会原地修改任意计算图。
+
+## 证明覆盖范围
+
+1. [Kernel](DeploymentAudit/Kernel.lean) 证明，对任意两个不同的权重位置要求 `−128 ≤ wᵢ + wⱼ ≤ 128`，是所有配对、所有 U8 激活下精确计算的充要条件。遇到违规配对，只需将这两个位置的激活设为 255，其余设为 0。[Evidence](DeploymentAudit/Evidence.lean) 证明该具体输入在 32 位累加和零点补偿后的误差。
+2. 分别计算正权重和负权重绝对值的第二大值 `s`，保留重复值，缺少时补 0。把该方向的权重幅度限制到 `max(64, 128 − s)`。[Optimal](DeploymentAudit/Optimal.lean) 和 [Split](DeploymentAudit/Split.lean) 证明，其他安全方案若在一项多保留一些幅度，就必须在其他位置至少让出相同的幅度。每项残差的绝对值最多为 64。
+3. 保留至少一列残差非零的全部行。[Mask](DeploymentAudit/Mask.lean) 证明在主权重已选定时，任何足够的共享掩码都必须保留这些行。[Certificate](DeploymentAudit/Certificate.lean) 证明主投影和残差投影可以独立打包，最终 32 位求和等于原始数学整数点积。
+4. [Plan](DeploymentAudit/Plan.lean) 的 `verify_sound` 将每列数据和输入连线与源文件的规范化表示对应起来。报告的成本等于实际存储的残差绝对值之和，且对全部同形状、满足配对约束的主权重达到全局最小。不同最优主权重所需的行数可能不同。该目标不保证运行时间、内存占用或所有方案中的改动行数最小。
+
+运算模型先把相邻两项的原始乘积之和限制到 [−32,768, 32,767]，单独处理奇数长度的最后一项，再加上 `−zero × Σ weights`。[Word](DeploymentAudit/Word.lean) 在给定的 K 上限下证明了累加前缀和补偿项的范围。定理要求完整的激活与权重对共同重排、Gather 连线正确、后端使用约定的运算。文件解析、哈希、后端选择、算子融合、机器码执行及后续浮点计算均在形式化证明之外。
+
+## 本地验证及真实记录回放
+
+```bash
+scripts/check.sh
+# 可选，指定本地已有的配套项目
+python3 scripts/replay_quantization.py ../lean-quantization
+```
+
+离线测试把警告视作错误，审计证明依赖，运行 `leanchecker`，复核仓库里的两份证书，覆盖全部 65,536 种有符号字节对、小规模排列和 K = 16,384 的边界。可选的 ONNX 测试在 ONNX Runtime CPU 上执行修复后的模型，与独立 INT64 参考实现比较，并检验被篡改的图。直接将大量矩阵常量交给 Lean 内核归约的成本显著高于编译后的检查器，建议先对小规模投影生成证书。复核失败时程序会返回错误。
+
+可选的[回放脚本](scripts/replay_quantization.py)按摘要从本地 [lean-quantization](https://github.com/shencebebetterme/lean-quantization) 仓库中读取三份数据。oneDNN 的预填充和解码两次记录中，饱和通道增量分别为 −16,696 和 21,613。在主投影的 24 种顺序下，修复后都与宽累加记录的 −17,018 和 26,046 一致。MLAS 回放则重建第 2,246 和第 2,247 项对第 62 列的影响，逐行匹配 2,002 条记录，其中 1,970 条发生变化。该脚本仅比较这些局部记录，不运行完整模型，也不依赖配套项目的构建。

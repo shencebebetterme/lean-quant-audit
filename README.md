@@ -1,23 +1,104 @@
 # Lean deployment audit
 
-Can a column that passes today's adjacent-pair test change under another packing?
-For signed weights `[127, 1, 127, 1]`, both original pair sums are 128. Pairing
-the two 127s together and activating only those lanes at 255 changes their sum from
-64,770 to 32,767. This project checks U8 × S8 projections for **every pairing**,
-then derives a schedule-independent two-pass repair.
+[中文说明](README.zh-CN.md) · [Executable counterexample](examples/Counterexample.lean) · [Repair certificate](examples/Report.lean) · [Main theorem](DeploymentAudit/Plan.lean)
 
-The [top-level theorem](DeploymentAudit/Plan.lean) accepts a normalized projection
-fan-out and its stored replacement. It proves centered dot-product equality
-with independent lane orders, 32-bit addition and a shared sparse activation
-Gather. [The optimality proof](DeploymentAudit/Split.lean) minimizes the sum of
-absolute changes to primary weights. The supported model and implementation
-boundaries are in the Lean modules.
+**Can a quantized projection pass today's test and change under a different weight packing?**
+Yes. Take the signed column `[127, 1, 127, 1]`, activation `[255, 0, 255, 0]` and activation zero point 7. Each adjacent pair in the file is safe. Put lanes 0 and 2 together and the first raw pair sum of 64,770 saturates to 32,767. The centered output changes by **−32,003**.
 
-Install Lean 4.35.0 via Elan and run the following offline checks.
+| Physical order | Original projection | Repaired projection | Exact integer reference |
+| --- | ---: | ---: | ---: |
+| `0,1,2,3` | 62,978 | 62,978 | 62,978 |
+| `0,2,1,3` | 30,975 | 62,978 | 62,978 |
 
-```sh
+This tool checks **every pairing** for U8 × S8 projections, emits a concrete failure, writes an exact two-pass replacement when needed and rechecks the stored operands. A Lean proof covers all U8 rows and independent lane orders in both passes. The [ONNX Runtime quantization guide](https://onnxruntime.ai/docs/performance/model-optimizations/quantization.html#data-type-selection) describes the relevant U8S8 saturation risk. Backend selection and observed behavior depend on the actual deployment.
+
+## Reproduce the example
+
+Use Elan with [Lean 4.35.0](lean-toolchain) and Python 3.10 or newer. The JSON path uses the Python standard library and the bundled Lean libraries. Run from the repository root.
+
+```bash
 lake build
-lake env lean tests/Examples.lean
-lake env lean tests/Audit.lean
-lake env leanchecker DeploymentAudit Main
+out=$(mktemp -d)
+./lean-audit check examples/fanout.json --certificate "$out/Failure.lean" || test "$?" = 1
+./lean-audit repair examples/fanout.json "$out/fixed.json" --certificate "$out/Report.lean"
+./lean-audit check "$out/fixed.json"
+./lean-audit verify examples/fanout.json "$out/fixed.json" --certificate "$out/Report.lean"
+lake env lean "$out/Report.lean"
 ```
+
+The original has two unsafe columns on output `y` and a safe output `q`. The canonical replacement leaves `q` alone and reports `"mass":238` and `"gather_rows":[4,0]`. Mass is the sum of absolute residual coefficients. [The sparse example](examples/sparse.json) needs only rows 2 and 3 of the activation matrix and has mass 93.
+
+```bash
+./lean-audit run examples/fanout.json examples/rows.json --order 0,2,1,3 > "$out/observed.json"
+./lean-audit run examples/fanout.json examples/rows.json --wide \
+  --observed "$out/observed.json" || test "$?" = 1
+./lean-audit run "$out/fixed.json" examples/rows.json --order 0,2,1,3
+```
+
+Four of twelve observed cells differ from the exact reference. The first difference is `y[0,0]` in the table. Replace `observed.json` with captured INT32 outputs to check your own run. Agreement on a sample has no universal implication.
+
+## Command contract
+
+| Command | Result |
+| --- | --- |
+| `check MODEL` | Check each physical primary and residual separately. Report unsafe column counts and one Lean-validated failing pair per failing site. An unsafe split branch can be masked by another branch in a particular full execution. |
+| `repair SOURCE NEW` | Compute the canonical split, serialize to a fresh file, read it back, verify the exact normalized target with compiled Lean and publish without overwriting an existing file. |
+| `compare SOURCE TARGET` | Check the canonical operands, site order, names, zero points, shared Gather indices, shapes and ONNX ports. Report the first difference. A different valid decomposition can fail this contract. |
+| `verify SOURCE TARGET` | Run the comparison and replay a closed Lean proof on success. |
+| `run MODEL ROWS` | Simulate saturating pairs in file order. `--wide` uses exact centered arithmetic. `--order i,j,...` permutes primary lanes jointly for weights and activations in each site of matching K. The residual retains file order. `--observed FILE` compares every output cell. |
+
+Exit 0 means success. Exit 1 means an unsafe check, a comparison mismatch or observed differences. Exit 2 covers invalid input, unsupported graphs, I/O errors and failed proof replay. Results are JSON on stdout. Failures to process data go to stderr.
+
+With `check`, `repair` or `verify`, use `--certificate FILE.lean` to save the replayed proof. If the file exists, the CLI compares its bytes with a fresh rendering and compiles only that rendering. The comments include SHA-256 digests of the same byte snapshots passed to the adapters. Changing model metadata alone can leave `compare` successful while invalidating a saved report. Standalone Lean replay proves claims about normalized literals. Use the CLI to rebind those literals to current files.
+
+## Accepted files
+
+A JSON source has the shape below. Arrays in files use **K rows × N outputs**. Each output name is distinct and every site reads an external input. Shared input names have the same K. All names are nonempty printable strings.
+
+```json
+{"version":1,"sites":[{"name":"y","input":"x","zero":7,"weights":[[127],[7],[-5]]}]}
+```
+
+- `zero` is a scalar integer in 0…255. Every weight is an integer in −128…127. K is 1…16,384 and N is positive. B has zero point 0.
+- A split target adds `"gather":[0]` and `"residual":[[6]]` to the example and changes the first primary coefficient to 121. Indices are unique, strictly increasing and zero-based. Each residual column uses the same kept rows. The two fields are omitted together if no correction is necessary.
+- `run` consumes a map from input names to nonempty U8 row batches, for example `{"x":[[255,255,0]]}`. Observations take the form `{"outputs":{"y":[[33267]]}}` with exactly the corresponding signed INT32 shapes.
+- A source to `repair`, `compare` or `verify` must contain only original, unsplit projections. Both source and split models are accepted by `check` and `run`.
+
+### Optional ONNX adapter
+
+The integration tests use Python 3.13 with [pinned packages](requirements-onnx.txt).
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements-onnx.txt
+.venv/bin/python lean-audit repair examples/sparse.json "$out/fixed.onnx"
+.venv/bin/python lean-audit verify examples/sparse.json "$out/fixed.onnx"
+PYTHON="$PWD/.venv/bin/python" scripts/check.sh --onnx
+```
+
+Use `repair original.onnx fixed.onnx` on a supported ONNX source. The adapter accepts a fan-out of rank-two [MatMulInteger](https://onnx.ai/onnx/operators/onnx__MatMulInteger.html) nodes with U8 inputs, inline constant S8 weights and INT32 outputs. Batch extents may be fixed, symbolic or anonymous. The scalar A zero point can be omitted. B's zero point can be omitted or supplied as an all-zero scalar or all-zero length-N vector. The graph uses one default-domain opset from 13 through the installed ONNX version and IR version 7 or later supported by that package.
+
+Each repaired site is one projection or the ordered [Add](https://onnx.ai/onnx/operators/onnx__Add.html) of a primary projection and a correction projection after [Gather](https://onnx.ai/onnx/operators/onnx__Gather.html) along K. The reader checks common activation wiring and zero point, rank-one INT32 or INT64 Gather indices and shape consistency. ONNX-to-ONNX repair preserves the number, order, type and shape of ports, IR and opset. JSON-to-ONNX uses IR 9, opset 18 and a dynamic batch per distinct input. The writer regenerates internal names and metadata.
+
+The grammar rejects unused nodes, extra constants, external data, overridable initializers, shared intermediates, training graphs, custom domains and unsupported operators. Extract the relevant independent projections before using a larger network. The tool does not edit an arbitrary network in place.
+
+## Why the split works
+
+1. For each distinct pair of signed slots, require `−128 ≤ wᵢ + wⱼ ≤ 128`. With valid signed bytes this is necessary and sufficient for all inputs under every pairing. A violating pair admits a two-hot input of 255 on those slots and 0 elsewhere. [Kernel](DeploymentAudit/Kernel.lean) proves the criterion and [Evidence](DeploymentAudit/Evidence.lean) proves the exact INT32 output error for the reported pair.
+2. Treat positive and negative magnitudes separately. For each sign take the second-largest magnitude `s`, counting duplicates and filling a missing value with 0. Cap that sign at `max(64, 128 − s)`. [Optimal](DeploymentAudit/Optimal.lean) and [Split](DeploymentAudit/Split.lean) show the primary is safe and any competitor keeping more at one slot must surrender at least that much elsewhere. Residual magnitudes are at most 64.
+3. Keep the union of rows with a nonzero residual. [Mask](DeploymentAudit/Mask.lean) proves that every sufficient common mask for this chosen primary must contain those rows. [Certificate](DeploymentAudit/Certificate.lean) proves that the two independently packed projections plus a 32-bit add recover the original integer dot.
+4. [Plan](DeploymentAudit/Plan.lean) ties each stored target column and input wire to its source. `verify_sound` proves the reported mass equals the absolute sum of **stored** residual bytes and is minimal over all aligned primaries satisfying the pair bound. Different optimal primaries may keep different rows. This objective provides no latency, memory or minimum changed-row guarantee across those alternatives.
+
+The simulation first clamps two raw products summed together to [−32,768, 32,767], handles an odd tail and then applies `−zero × Σ weights`. [Word](DeploymentAudit/Word.lean) proves prefix and compensation bounds with the stated K guard. The theorem assumes a permutation of complete activation–weight lanes, correct Gather wiring and the modeled operations. ONNX parsing, hashing, backend dispatch, runtime fusions, machine-code execution and downstream floating-point behavior remain outside the proof.
+
+## Validation and captured evidence
+
+```bash
+scripts/check.sh
+# Optional, with a local checkout of the sibling project
+python3 scripts/replay_quantization.py ../lean-quantization
+```
+
+The offline suite builds with warnings as errors, audits library dependencies, runs `leanchecker`, replays both committed examples, tests every one of the 65,536 signed-byte pairs, checks small permutations and exercises K = 16,384. The optional ONNX suite runs repaired models on ONNX Runtime CPU against independent INT64 references and rejects altered graphs. Compiled checks handle larger operands than kernel reduction of literal certificates. Keep replay inputs small, especially for dense matrices. A replay failure returns an error.
+
+The optional [trace adapter](scripts/replay_quantization.py) reads three data files by digest from a [lean-quantization](https://github.com/shencebebetterme/lean-quantization) checkout with matching captures. It replays oneDNN prefill and decode lane increments of −16,696 and 21,613. The repaired increments equal the captured wide increments of −17,018 and 26,046 for all 24 primary orders. For MLAS it reconstructs the contribution of slots 2,246 and 2,247 to column 62, matching the recorded change on 2,002 rows, including 1,970 nonzero changes. Only those local observations are compared. The adapter neither runs the complete models nor requires the sibling project to build.
