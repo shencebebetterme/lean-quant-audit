@@ -1,14 +1,41 @@
 # Lean Quantization Audit · 量化部署审计
 
-[English](README.md) · [可执行反例](examples/Counterexample.lean) · [修复证书](examples/Report.lean) · [主定理](DeploymentAudit/Plan.lean) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory/blob/main/README.zh-CN.md)
+找出 U8 × S8 投影中可能饱和的权重配对，检查零点校正，验证拆成两次计算的修复方案。
 
-工具覆盖 U8 × S8 投影的**所有配对方式**。它可以定位反例，按需生成两次投影加一次求和的修复图，并从写入磁盘的文件重新读取权重、索引和连线。Lean 证明覆盖全部合法激活输入，允许两次投影各自选择不同的打包顺序。[ONNX Runtime 量化指南](https://onnxruntime.ai/docs/performance/model-optimizations/quantization.html#data-type-selection)介绍了相关的 U8S8 饱和风险。实际运行是否触发饱和取决于硬件和后端选择。
+[English](README.md) · [VNNI 记录与证书](#审计打包后的-vnni-投影) · [修复配对饱和](#快速复现) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory/blob/main/README.zh-CN.md)
 
-[复验命令与证明](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-quant-audit)
+> **两个 VNNI 累加器的逐块读数都与模型一致，最终点积却多了 21,131。**
 
-权重零点非零时，可[审计打包后的 VNNI 投影](#审计打包后的-vnni-投影)，并与 ONNX Runtime CPU 实测结果对照。
+[本地 C 测试程序](scripts/vnni_kernel.c)故意在尾块补齐后沿用逻辑长度 37。排查 U8 × S8 点积时，可结合打包字节、寄存器快照和 ONNX Runtime CPU 的独立结果，核对零点补偿使用的长度。
+
+在仓库根目录用 [Lean 4.35.0](lean-toolchain) 和 Python 3.10+ 标准库离线复验。无需支持 VNNI 的处理器或 ONNX 软件包。
+
+```sh
+lake build DeploymentAudit.VNNI
+python3 -S scripts/vnni.py examples/vnni.json
+
+# 反例，预期退出码 1
+python3 -S scripts/vnni.py examples/vnni-bad-count.json
+```
+
+| [检查器](scripts/vnni.py)读取的记录 | `crossK` | 原始点积 `raw` | C 输出 | ONNX CPU | 退出码 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [按物理长度计算](examples/vnni.json) | 48 | 25,879 | 37,626 | 37,626 | `0` |
+| [沿用逻辑长度](examples/vnni-bad-count.json) | 37 | 25,879 | 58,757 | 37,626 | `1` |
+
+第二份报告给出 **`cross-term count`**。`layout` 和 `replay` 都为真，表示打包正确，按记录的计数也能重现实测结果。
+
+三个 16 字节块中共有 11 个补位。激活与权重分别求和时都包含这些补位，交叉项也须计满 48 项。代入激活零点 113 和权重零点 −17，[误差公式](DeploymentAudit/VNNI.lean#L99)给出 `(37 − 48) × 113 × (−17) = 21,131`。
+
+**将 `crossK` 改为补齐后的长度**，再采集并检查。记录通过后，[Lean](DeploymentAudit/VNNI.lean#L122) 证明，在给定权重和打包规则下，模型对任意等长 U8 输入行都能得到精确的中心化点积。
+
+命令限一行一列，长度 1–128，信任 CPU 采集和解码。输入、证书或内核复验出错时返回 `2`。
+
+[保存与复验证书](#离线复验) · [项目复验命令与证明](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-quant-audit)
 
 ## 重排后出现饱和
+
+权重零点为 0 时，`lean-audit` 还可以检测[ONNX Runtime 量化指南](https://onnxruntime.ai/docs/performance/model-optimizations/quantization.html#data-type-selection)提到的 U8 × S8 配对饱和风险。它检查所有配对方式，给出[具体反例](examples/Counterexample.lean)，按需生成两次投影加一次求和的[修复图及证书](examples/Report.lean)，再从磁盘读取权重、索引和连线复核。[主定理](DeploymentAudit/Plan.lean)覆盖全部合法 U8 行，允许两次投影分别选择打包顺序。实际运行是否触发饱和取决于硬件和后端选择。
 
 **同一个量化投影，换一种打包顺序，结果会变吗？** 取权重列 `[127, 1, 127, 1]`、激活 `[255, 0, 255, 0]`，激活零点设为 7。按文件顺序检查，相邻的两对都安全。把第 0 项和第 2 项放在一起，两个乘积之和为 64,770，经过有符号 16 位饱和运算后只剩 32,767。扣除零点补偿后，最终输出也少了 **32,003**。
 
@@ -136,7 +163,7 @@ python3 scripts/replay_quantization.py ../lean-quantization
 
 ## 审计打包后的 VNNI 投影
 
-长度为 **37 字节**的点积需要三个 16 字节块。[实际编译的 C 内核](scripts/vnni_kernel.c)分别用激活零点 113 和权重零点 −17 填充最后 11 个位置。若零点交叉项仍按 37 项计算，即使全部乘积和累加器都正确，最终输出也会多出 **21,131**。下表将五次 C 实测与 ONNX Runtime CPU 在原始逻辑输入上单独执行的 `MatMulInteger` 对照。
+除了尾块计数，这组记录还单独测试了权重交换。五次 C 实测都与 ONNX Runtime CPU 对原始逻辑输入执行 `MatMulInteger` 的结果比较。
 
 | 采集记录 | K | 交叉项计数 | C 输出 | ONNX CPU | 判定 |
 | --- | ---: | ---: | ---: | ---: | --- |

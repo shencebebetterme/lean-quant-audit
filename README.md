@@ -1,14 +1,41 @@
 # Lean Quantization Audit
 
-[中文说明](README.zh-CN.md) · [Executable counterexample](examples/Counterexample.lean) · [Repair certificate](examples/Report.lean) · [Main theorem](DeploymentAudit/Plan.lean) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory)
+Find unsafe weight pairings in U8 × S8 kernels, check zero-point corrections and verify a two-pass repair.
 
-This tool checks **every pairing** for U8 × S8 projections, emits a concrete failure, writes an exact two-pass replacement when needed and rechecks the stored operands. A Lean proof covers all U8 rows and independent lane orders in both passes. The [ONNX Runtime quantization guide](https://onnxruntime.ai/docs/performance/model-optimizations/quantization.html#data-type-selection) describes the relevant U8S8 saturation risk. Backend selection and observed behavior depend on the actual deployment.
+[中文说明](README.zh-CN.md) · [VNNI traces and proofs](#audit-a-packed-vnni-projection) · [Repair pair saturation](#reproduce-the-example) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory)
 
-[Replay a proof](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-quant-audit)
+> **Both VNNI accumulators matched the model after every block. The final dot product was 21,131 too high.**
 
-For nonzero weight zero points, [audit a packed VNNI projection](#audit-a-packed-vnni-projection) against ONNX Runtime CPU.
+The [C test harness](scripts/vnni_kernel.c) deliberately kept the logical length of 37 after padding the tail. Use the packed bytes, register snapshots and an independent ONNX Runtime CPU result to check which length a U8 × S8 kernel uses for zero-point correction.
+
+Replay from the repository root with [Lean 4.35.0](lean-toolchain) and the Python 3.10+ standard library. The offline check needs no VNNI hardware or ONNX packages.
+
+```sh
+lake build DeploymentAudit.VNNI
+python3 -S scripts/vnni.py examples/vnni.json
+
+# Counterexample, expected exit 1
+python3 -S scripts/vnni.py examples/vnni-bad-count.json
+```
+
+| [Trace checker](scripts/vnni.py) input | `crossK` | Raw dot product | C output | ONNX CPU | Exit |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Padded length](examples/vnni.json) | 48 | 25,879 | 37,626 | 37,626 | `0` |
+| [Logical length](examples/vnni-bad-count.json) | 37 | 25,879 | 58,757 | 37,626 | `1` |
+
+The second report flags **`cross-term count`**. Both `layout` and `replay` are true because the packing is correct and the recorded count reproduces the observed result.
+
+Three 16-byte blocks include 11 padding positions. Both byte sums include them, so the cross term must also count all 48 positions. With zero points 113 and −17, the [error formula](DeploymentAudit/VNNI.lean#L99) gives `(37 − 48) × 113 × (−17) = 21,131`.
+
+**Set `crossK` to the padded length** and recapture the run. Once the trace passes, [Lean](DeploymentAudit/VNNI.lean#L122) proves that the model computes the exact centered dot product for every same-length U8 row with the recorded weights and packing.
+
+The CLI checks one row and one column of length 1–128 and trusts CPU capture and decoding. Input, certificate or kernel replay errors return `2`.
+
+[Save and replay a certificate](#offline-replay) · [Project proof replays](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-quant-audit)
 
 ## When a new packing saturates
+
+For weights with zero point 0, `lean-audit` also checks the U8 × S8 pair saturation risk described in the [ONNX Runtime quantization guide](https://onnxruntime.ai/docs/performance/model-optimizations/quantization.html#data-type-selection). It checks every pairing, gives a [concrete counterexample](examples/Counterexample.lean), writes a [certified two-pass replacement](examples/Report.lean) when needed and rechecks the stored operands. The [proof](DeploymentAudit/Plan.lean) covers all legal U8 rows and independent lane orders in both passes. Whether saturation occurs on a device depends on the backend and hardware.
 
 **Can a quantized projection pass today's test and change under a different weight packing?**
 Yes. Take the signed column `[127, 1, 127, 1]`, activation `[255, 0, 255, 0]` and activation zero point 7. Each adjacent pair in the file is safe. Put lanes 0 and 2 together and the first raw pair sum of 64,770 saturates to 32,767. The centered output changes by **−32,003**.
@@ -135,7 +162,7 @@ The optional [trace adapter](scripts/replay_quantization.py) reads three data fi
 
 ## Audit a packed VNNI projection
 
-A **37-byte** dot product uses three 16-byte blocks. The [compiled C kernel](scripts/vnni_kernel.c) fills the remaining 11 lanes with the two zero points, 113 and −17. Using 37 in the zero-point cross term raises the output by **21,131** even though every raw product and accumulator is correct. The table compares five captured runs against a separate ONNX Runtime CPU `MatMulInteger` execution on the logical operands.
+The remaining traces test full blocks and a weight swap. All five C runs are compared with a separate ONNX Runtime CPU `MatMulInteger` execution on the logical operands.
 
 | Recording | K | Count | C result | ONNX CPU | Verdict |
 | --- | ---: | ---: | ---: | ---: | --- |
