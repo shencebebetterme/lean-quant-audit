@@ -2,7 +2,7 @@
 
 Find unsafe weight pairings in U8 × S8 kernels, check zero-point corrections and verify a two-pass repair.
 
-[中文说明](README.zh-CN.md) · [VNNI traces and proofs](#audit-a-packed-vnni-projection) · [Repair pair saturation](#reproduce-the-example) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory)
+[中文说明](README.zh-CN.md) · [VNNI traces and proofs](#audit-a-packed-vnni-projection) · [Repair pair saturation](#reproduce-the-example) · [Hexagon paper](https://hexagonmath.org/2612.12388v1) · [BibTeX](#citation) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory)
 
 > **Both VNNI accumulators matched the model after every block. The final dot product was 21,131 too high.**
 
@@ -215,3 +215,24 @@ PYTHON="$PWD/.venv/bin/python" scripts/check.sh --vnni
 ```
 
 The sweep compares 2,048 C executions with ONNX Runtime CPU and checks 73,728 register dwords against the integer simulator. Of 960 wrong counts, 600 shifted the scalar and 360 were masked by a zero point. The optional suite also runs [65,536 scalar comparisons](tests/vnni_bounds.c) with GCC bounds and undefined-behavior traps enabled. The five archived captures have individual kernel replays. The sweep provides differential evidence. The bounded L5 guarantee assumes faithful capture, decoding and hashing. It does not establish correctness of the compiler, processor, runtime dispatch, arbitrary kernels or downstream floating-point operations.
+
+## Citation
+
+Ce Shen. [Optimal Repairs for Saturating Byte Dot Products with lean-quantization and lean-quant-audit](https://hexagonmath.org/2612.12388v1). Hexagon, 2026.
+
+[PDF](https://hexagonmath.org/pdf/2612.12388v1) · [Download BibTeX](https://hexagonmath.org/api/bibtex/2612.12388v1)
+
+```bibtex
+@misc{hexagon:2612.12388v1,
+  title={{Optimal Repairs for Saturating Byte Dot Products
+          with lean-quantization and lean-quant-audit}},
+  author={{Ce Shen}},
+  key={hexagon:2612.12388v1},
+  howpublished={Hexagon preprint hexagon:2612.12388v1},
+  year={2026},
+  note={Contributor credit: Ce Shen. Text origin: Primarily AI-generated.
+        All parts of this contribution have been checked and understood by a human.
+        Declared AI tools: OpenAI generative AI tool (AI)},
+  url={https://hexagonmath.org/2612.12388v1}
+}
+```

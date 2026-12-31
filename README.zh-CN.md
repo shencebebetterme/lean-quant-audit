@@ -2,7 +2,7 @@
 
 找出 U8 × S8 投影中可能饱和的权重配对，检查零点校正，验证拆成两次计算的修复方案。
 
-[English](README.md) · [VNNI 记录与证书](#审计打包后的-vnni-投影) · [修复配对饱和](#快速复现) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory/blob/main/README.zh-CN.md)
+[English](README.md) · [VNNI 记录与证书](#审计打包后的-vnni-投影) · [修复配对饱和](#快速复现) · [Hexagon 论文](https://hexagonmath.org/2612.12388v1) · [BibTeX](#引用) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory/blob/main/README.zh-CN.md)
 
 > **两个 VNNI 累加器的逐块读数都与模型一致，最终点积却多了 21,131。**
 
@@ -216,3 +216,24 @@ PYTHON="$PWD/.venv/bin/python" scripts/check.sh --vnni
 ```
 
 扫描将 2,048 次 C 执行与 ONNX Runtime CPU 对照，并用整数模拟器检查寄存器中记录的 73,728 个 32 位值。960 次错误计数中，600 次改变输出，360 次因零点取值而未显现。可选测试还启用 GCC 越界和未定义行为陷阱，执行 [65,536 次标量对照](tests/vnni_bounds.c)。五份归档记录可逐一在 Lean 内核中复验。其余扫描提供差分证据。有界 L5 保证依赖采集、解析和哈希准确，未证明编译器、处理器、运行时分派、任意其他内核或后续浮点运算的正确性。
+
+## 引用
+
+Ce Shen，[《Optimal Repairs for Saturating Byte Dot Products with lean-quantization and lean-quant-audit》](https://hexagonmath.org/2612.12388v1)，Hexagon，2026 年。
+
+[PDF](https://hexagonmath.org/pdf/2612.12388v1) · [下载 BibTeX](https://hexagonmath.org/api/bibtex/2612.12388v1)
+
+```bibtex
+@misc{hexagon:2612.12388v1,
+  title={{Optimal Repairs for Saturating Byte Dot Products
+          with lean-quantization and lean-quant-audit}},
+  author={{Ce Shen}},
+  key={hexagon:2612.12388v1},
+  howpublished={Hexagon preprint hexagon:2612.12388v1},
+  year={2026},
+  note={Contributor credit: Ce Shen. Text origin: Primarily AI-generated.
+        All parts of this contribution have been checked and understood by a human.
+        Declared AI tools: OpenAI generative AI tool (AI)},
+  url={https://hexagonmath.org/2612.12388v1}
+}
+```
